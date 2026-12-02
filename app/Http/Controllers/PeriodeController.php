@@ -506,6 +506,12 @@ class PeriodeController extends Controller
                 ->pluck('jenis')
                 ->map(fn ($j) => strtolower((string) $j));
 
+            $mudhohiSapi = DB::table('mudhohi')
+                ->join('hewan', 'hewan.id_hewan', '=', 'mudhohi.hewan_id_hewan')
+                ->where('hewan.periode_id', $p->id)
+                ->whereRaw('LOWER(hewan.jenis) = ?', ['sapi'])
+                ->count();
+
             $penerima = DB::table('distribusi')->where('periode_id', $p->id)->count();
             $diambil  = DB::table('distribusi')
                 ->where('periode_id', $p->id)
@@ -520,6 +526,9 @@ class PeriodeController extends Controller
                 'sapi'        => $jenis->filter(fn ($j) => $j === 'sapi')->count(),
                 'kambing'     => $jenis->filter(fn ($j) => $j === 'kambing')->count(),
                 'domba'       => $jenis->filter(fn ($j) => $j === 'domba')->count(),
+                'mudhohi'     => $mudhohiSapi
+                    + $jenis->filter(fn ($j) => $j === 'kambing')->count()
+                    + $jenis->filter(fn ($j) => $j === 'domba')->count(),
                 'total_hewan' => $jenis->count(),
                 'penerima'    => $penerima,
                 'diambil'     => $diambil,

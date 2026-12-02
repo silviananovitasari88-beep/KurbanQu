@@ -2,7 +2,7 @@
    KurbanQu — Rekap & Statistik per Periode (otomatis dari database)
    Dimuat SETELAH admin.js. Menggantikan renderRekap() yang lama
    (input manual "+ Input Data Tahunan" tidak dipakai lagi).
-   ============================================================ */
+   ============================================================ *
 (function () {
   'use strict';
 
@@ -93,38 +93,102 @@
       .then(function (r) { return r.json(); });
   }
 
-  function barPenerimaSvg(list) {
-    var maxV = Math.max.apply(null, list.map(function (p) { return p.penerima; }).concat([1]));
-    var H = 100, bW = 32, gap = 12, scale = (H - 22) / maxV;
-    var svgW = list.length * (bW + gap) + 10;
-    var bars = list.map(function (p, i) {
-      var x = i * (bW + gap) + 5;
-      var bH = Math.max(4, p.penerima * scale);
-      var y = H - bH - 18;
-      var last = i === list.length - 1;
-      return '<rect x="' + x + '" y="' + y + '" width="' + bW + '" height="' + bH + '" rx="4" fill="' + (last ? 'var(--gold)' : 'rgba(200,146,42,0.35)') + '"/>' +
-        '<text x="' + (x + bW / 2) + '" y="' + (H - 2) + '" text-anchor="middle" font-size="8" fill="var(--text3)">' + esc(p.tahun) + '</text>' +
-        '<text x="' + (x + bW / 2) + '" y="' + (y - 3) + '" text-anchor="middle" font-size="9" font-weight="700" fill="var(--text)">' + p.penerima + '</text>';
+  var TREND_YEARS = ['2020', '2021', '2022', '2023', '2024', '2025'];
+
+  function trendSvg(series, unit, axisMax, tickStep) {
+    var width = 760, height = 228, left = 90, right = 744, top = 32, bottom = 178;
+    var plotWidth = right - left, plotHeight = bottom - top;
+    var values = [];
+    series.forEach(function (item) {
+      item.values.forEach(function (value) {
+        if (typeof value === 'number' && isFinite(value)) values.push(value);
+      });
+    });
+    var maxValue = Math.max.apply(null, [axisMax, tickStep].concat(values));
+    var maxY = Math.ceil(maxValue / tickStep) * tickStep;
+    var glowId = 'trendGlow-' + unit.toLowerCase();
+    var xAt = function (index) { return left + plotWidth * index / (TREND_YEARS.length - 1); };
+    var yAt = function (value) { return bottom - value / maxY * plotHeight; };
+    var grid = '';
+    for (var value = 0; value <= maxY; value += tickStep) {
+      var y = yAt(value);
+      grid += '<line x1="' + left + '" y1="' + y + '" x2="' + right + '" y2="' + y + '" stroke="rgba(255,255,255,.10)" stroke-dasharray="4 5"/>' +
+        '<text x="' + (left - 10) + '" y="' + (y + 4) + '" text-anchor="end" fill="var(--text2)" font-size="11">' + value + '</text>';
+    }
+
+    var xLabels = TREND_YEARS.map(function (year, index) {
+      return '<text x="' + xAt(index) + '" y="' + (bottom + 24) + '" text-anchor="middle" fill="var(--text2)" font-size="11">' + year + '</text>';
     }).join('');
-    return '<svg width="' + svgW + '" height="' + H + '" viewBox="0 0 ' + svgW + ' ' + H + '">' + bars + '</svg>';
+    var paths = '', points = '';
+    series.forEach(function (item, seriesIndex) {
+      var segment = [];
+      function flushSegment() {
+        if (segment.length > 1) {
+          paths += '<path d="' + segment.map(function (point, index) {
+            return (index ? 'L' : 'M') + point.x + ',' + point.y;
+          }).join(' ') + '" fill="none" stroke="' + item.color + '" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" filter="url(#' + glowId + ')"/>';
+        }
+        segment = [];
+      }
+      item.values.forEach(function (pointValue, index) {
+        if (typeof pointValue !== 'number' || !isFinite(pointValue)) {
+          flushSegment();
+          return;
+        }
+        var x = xAt(index), y = yAt(pointValue);
+        var pointX = x + (series.length > 1 ? (seriesIndex - (series.length - 1) / 2) * 5 : 0);
+        segment.push({ x: x, y: y });
+        var labelWidth = Math.max(26, String(pointValue).length * 8 + 10);
+        var offset = series.length > 1 ? (seriesIndex - (series.length - 1) / 2) * 20 : 0;
+        var labelX = Math.max(left + labelWidth / 2, Math.min(right - labelWidth / 2, x + offset));
+        var labelY = Math.max(5, y - 23 - (series.length > 1 && seriesIndex === 1 ? 9 : 0));
+        points += '<g class="trend-point" tabindex="0" role="button" aria-expanded="false" aria-label="' +
+          esc(TREND_YEARS[index] + ': ' + item.label + ', ' + pointValue + ' ' + unit + '. Klik untuk menampilkan nilai.') + '">' +
+          '<circle class="trend-hit-area" cx="' + pointX + '" cy="' + y + '" r="6" fill="transparent" pointer-events="all"/>' +
+          '<circle class="trend-dot" cx="' + pointX + '" cy="' + y + '" r="4.5" fill="' + item.color + '" stroke="var(--bg2)" stroke-width="2"/>' +
+          '<g class="trend-value"><rect x="' + (labelX - labelWidth / 2) + '" y="' + labelY + '" width="' + labelWidth + '" height="19" rx="6" fill="' + item.color + '" opacity=".20"/>' +
+          '<text x="' + labelX + '" y="' + (labelY + 13) + '" text-anchor="middle" fill="var(--text)" font-size="11" font-weight="700">' + pointValue + '</text></g></g>';
+      });
+      flushSegment();
+    });
+
+    return '<svg viewBox="0 0 ' + width + ' ' + height + '" style="display:block;width:100%;height:auto;" role="img" aria-label="Grafik tren ' + esc(unit) + ' tahun 2020 sampai 2025">' +
+      '<style>.trend-point{cursor:pointer;outline:none}.trend-value{opacity:0;transition:opacity .28s ease;pointer-events:none}.trend-point--shown .trend-value{opacity:1}.trend-point:focus .trend-dot{stroke:var(--text);stroke-width:3}@media(prefers-reduced-motion:reduce){.trend-value{transition:none}}</style>' +
+      '<defs><filter id="' + glowId + '" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="2.5" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>' +
+      '<text x="12" y="' + (top + plotHeight / 2) + '" text-anchor="middle" fill="var(--text3)" font-size="10" transform="rotate(-90 12 ' + (top + plotHeight / 2) + ')">' + esc(unit) + '</text>' +
+      grid + paths + points + xLabels + '</svg>';
   }
 
-  function barHewanSvg(p) {
-    var vals = [p.sapi, p.kambing, p.domba];
-    var cols = ['#c8922a', '#e8b84b', '#a09cf8'];
-    var lbs = ['Sapi', 'Kbg', 'Domba'];
-    var maxV = Math.max.apply(null, vals.concat([1]));
-    var H = 110, bW = 22, gap = 7, scale = (H - 20) / maxV;
-    var svgW = vals.length * (bW + gap) + 10;
-    var bars = vals.map(function (v, i) {
-      var x = i * (bW + gap) + 5;
-      var bH = Math.max(4, v * scale);
-      var y = H - bH - 14;
-      return '<rect x="' + x + '" y="' + y + '" width="' + bW + '" height="' + bH + '" rx="3" fill="' + cols[i] + '"/>' +
-        '<text x="' + (x + bW / 2) + '" y="' + (H - 1) + '" text-anchor="middle" font-size="7" fill="var(--text3)">' + lbs[i] + '</text>' +
-        '<text x="' + (x + bW / 2) + '" y="' + (y - 2) + '" text-anchor="middle" font-size="8" font-weight="700" fill="var(--text)">' + v + '</text>';
+  function chartCard(title, subtitle, series, unit, axisMax, tickStep, simulated, actions) {
+    var legend = series.map(function (item) {
+      return '<span style="display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--text2);">' +
+        '<span style="width:18px;border-top:2px solid ' + item.color + ';display:inline-block;"></span>' + esc(item.label) + '</span>';
     }).join('');
-    return '<svg width="' + svgW + '" height="' + H + '" viewBox="0 0 ' + svgW + ' ' + H + '">' + bars + '</svg>';
+    return '<div class="card" style="margin-bottom:18px;"><div class="card-header" style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">' +
+      '<div><div class="card-title">' + esc(title) + '</div><div style="font-size:11px;color:var(--text3);margin-top:4px;">' + esc(subtitle) + '</div></div>' +
+      '<span style="font-size:10px;font-weight:700;letter-spacing:.4px;padding:5px 8px;border-radius:20px;background:' + (simulated ? 'var(--amber-bg)' : 'var(--green-bg)') + ';color:' + (simulated ? 'var(--amber)' : 'var(--green)') + ';white-space:nowrap;">' +
+      (simulated ? 'DATA SIMULASI' : 'DATA TERCATAT') + '</span>' + (actions || '') + '</div>' +
+      '<div class="card-body" style="padding-top:8px;">' + trendSvg(series, unit, axisMax, tickStep) +
+      '<div style="display:flex;justify-content:center;gap:22px;flex-wrap:wrap;margin-top:4px;">' + legend + '</div>' +
+      '<div style="font-size:10px;color:var(--text3);text-align:center;margin-top:8px;">' +
+      (simulated ? 'Contoh ilustrasi skala RW, bukan catatan aktual.' : 'Tahun tanpa catatan lengkap tidak diplot.') + '</div></div></div>';
+  }
+
+  function bindTrendPointInteractions(container) {
+    Array.prototype.forEach.call(container.querySelectorAll('.trend-point'), function (point) {
+      function toggleValue() {
+        var shown = point.classList.toggle('trend-point--shown');
+        point.setAttribute('aria-expanded', shown ? 'true' : 'false');
+      }
+
+      point.addEventListener('click', toggleValue);
+      point.addEventListener('keydown', function (event) {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          toggleValue();
+        }
+      });
+    });
   }
 
   function trendTeks(list) {
@@ -153,7 +217,31 @@
     }
 
     if (!REKAP_DATA.length) {
-      el.innerHTML = '<div class="empty-state"><div class="empty-ico">\uD83D\uDCCA</div>Belum ada periode kurban.</div>';
+      var contohHewan = [
+        { sapi: 1, kambing: 3, domba: 1 },
+        { sapi: 2, kambing: 3, domba: 2 },
+        { sapi: 2, kambing: 4, domba: 2 },
+        { sapi: 2, kambing: 5, domba: 2 },
+        { sapi: 3, kambing: 4, domba: 2 },
+        { sapi: 2, kambing: 5, domba: 3 }
+      ];
+      var pesertaSapiContoh = [[5], [6, 5], [7, 6], [6, 7], [7, 6, 6], [7, 5]];
+      var mudhohiContoh = contohHewan.map(function (stat, index) {
+        return pesertaSapiContoh[index].reduce(function (total, count) { return total + count; }, 0) + stat.kambing + stat.domba;
+      });
+      el.innerHTML = '<div class="empty-state"><div class="empty-ico">\uD83D\uDCCA</div>Belum ada periode kurban. Grafik berikut hanya simulasi.</div>' +
+        chartCard('Tren Jumlah Hewan Kurban (2020\u20132025)', 'Perkembangan sapi, kambing, dan domba di lingkungan RW.', [
+          { label: 'Sapi', color: '#c8922a', values: contohHewan.map(function (p) { return p.sapi; }) },
+          { label: 'Kambing', color: '#4ecb71', values: contohHewan.map(function (p) { return p.kambing; }) },
+          { label: 'Domba', color: '#a09cf8', values: contohHewan.map(function (p) { return p.domba; }) }
+        ], 'Ekor', 4, 1, true) +
+        chartCard('Tren Jumlah Mudhohi (2020\u20132025)', 'Simulasi memakai peserta sapi per ekor; kambing dan domba satu orang per ekor.', [
+          { label: 'Mudhohi', color: '#f0ebe3', values: mudhohiContoh }
+        ], 'Orang', 28, 7, true) +
+        chartCard('Tren Jumlah Penerima Daging Kurban (2020\u20132025)', 'Jumlah paket daging yang dibagikan setiap tahun.', [
+          { label: 'Paket daging', color: '#4ecb71', values: [150, 190, 235, 280, 330, 375] }
+        ], 'Bungkus', 400, 100, true);
+      bindTrendPointInteractions(el);
       return;
     }
 
@@ -191,26 +279,72 @@
       tracking = '<div class="empty-state" style="padding:20px;">Status proses hanya dilacak untuk periode yang sedang aktif.</div>';
     }
 
-    var hewanKolom = REKAP_DATA.map(function (p) {
-      return '<div style="text-align:center;flex-shrink:0;min-width:90px;">' +
-        '<div style="font-size:12px;font-weight:700;color:var(--gold2);margin-bottom:6px;">' + esc(p.tahun) + '</div>' +
-        barHewanSvg(p) +
-        '<div style="font-size:10px;color:var(--text3);margin-top:3px;">Total: <strong>' + p.total_hewan + '</strong> ekor</div></div>';
-    }).join('');
+    var trendRows = REKAP_DATA.filter(function (p) {
+      return TREND_YEARS.indexOf(String(p.tahun)) !== -1;
+    });
+    var trendByYear = {};
+    trendRows.forEach(function (p) { trendByYear[String(p.tahun)] = p; });
+    var hasAnimalTrend = trendRows.length > 0;
+    var hasMudhohiTrend = trendRows.some(function (p) {
+      return p.mudhohi !== null && p.mudhohi !== undefined && isFinite(Number(p.mudhohi));
+    });
+    var hasPenerimaTrend = trendRows.length > 0;
 
-    var penerimaBaris = REKAP_DATA.map(function (p, i) {
-      var prev = i > 0 ? REKAP_DATA[i - 1].penerima : null;
-      var diff = prev === null ? null : p.penerima - prev;
-      var panah = diff === null ? '' : diff > 0 ? '\u2191' : diff < 0 ? '\u2193' : '\u2192';
-      var warna = diff === null ? '' : diff > 0 ? 'var(--green)' : diff < 0 ? 'var(--red)' : 'var(--text3)';
-      var last = i === REKAP_DATA.length - 1;
-      return '<div style="display:flex;align-items:center;gap:10px;padding:6px 0;' + (last ? '' : 'border-bottom:1px solid var(--border);') + '">' +
-        '<div style="font-size:12px;color:var(--text3);width:40px;">' + esc(p.tahun) + '</div>' +
-        '<div style="font-size:' + (last ? 22 : 17) + 'px;font-weight:800;color:' + (last ? 'var(--gold)' : 'var(--text)') + ';">' + p.penerima + '</div>' +
-        '<div style="font-size:11px;color:var(--text3);">penerima (' + p.diambil + ' sudah ambil)</div>' +
-        (diff !== null ? '<span style="font-size:11px;font-weight:700;color:' + warna + ';">' + panah + ' ' + (diff > 0 ? '+' : '') + diff + '</span>' : '') +
-        '</div>';
-    }).join('');
+    function actualTrendValues(key) {
+      return TREND_YEARS.map(function (year) {
+        var row = trendByYear[year];
+        if (!row || row[key] === null || row[key] === undefined || !isFinite(Number(row[key]))) return null;
+        return Number(row[key]);
+      });
+    }
+
+    var simulatedAnimals = [
+      { sapi: 1, kambing: 3, domba: 1 },
+      { sapi: 2, kambing: 3, domba: 2 },
+      { sapi: 2, kambing: 4, domba: 2 },
+      { sapi: 2, kambing: 5, domba: 2 },
+      { sapi: 3, kambing: 4, domba: 2 },
+      { sapi: 2, kambing: 5, domba: 3 }
+    ];
+    var simulatedCowParticipants = [[5], [6, 5], [7, 6], [6, 7], [7, 6, 6], [7, 5]];
+    var simulatedMudhohi = simulatedAnimals.map(function (stat, index) {
+      return simulatedCowParticipants[index].reduce(function (total, count) { return total + count; }, 0) + stat.kambing + stat.domba;
+    });
+    var hewanData = hasAnimalTrend ? {
+      sapi: actualTrendValues('sapi'),
+      kambing: actualTrendValues('kambing'),
+      domba: actualTrendValues('domba')
+    } : {
+      sapi: simulatedAnimals.map(function (p) { return p.sapi; }),
+      kambing: simulatedAnimals.map(function (p) { return p.kambing; }),
+      domba: simulatedAnimals.map(function (p) { return p.domba; })
+    };
+    var mudhohiData = hasMudhohiTrend ? actualTrendValues('mudhohi') : simulatedMudhohi;
+    var penerimaData = hasPenerimaTrend ? actualTrendValues('penerima') : [150, 190, 235, 280, 330, 375];
+
+    var grafHewan = chartCard(
+      'Tren Jumlah Hewan Kurban (2020\u20132025)',
+      'Perkembangan sapi, kambing, dan domba di lingkungan RW.',
+      [
+        { label: 'Sapi', color: '#c8922a', values: hewanData.sapi },
+        { label: 'Kambing', color: '#4ecb71', values: hewanData.kambing },
+        { label: 'Domba', color: '#a09cf8', values: hewanData.domba }
+      ],
+      'Ekor', 4, 1, !hasAnimalTrend
+    );
+    var grafMudhohi = chartCard(
+      'Tren Jumlah Mudhohi (2020\u20132025)',
+      'Sapi memakai jumlah peserta yang tercatat; kambing dan domba dihitung satu orang per ekor.',
+      [{ label: 'Mudhohi', color: '#f0ebe3', values: mudhohiData }],
+      'Orang', 28, 7, !hasMudhohiTrend
+    );
+    var grafPenerima = chartCard(
+      'Tren Jumlah Penerima Daging Kurban (2020\u20132025)',
+      'Jumlah paket daging yang dibagikan setiap tahun.',
+      [{ label: 'Paket daging', color: '#4ecb71', values: penerimaData }],
+      'Bungkus', 400, 100, !hasPenerimaTrend,
+      hasPenerimaTrend ? trendTeks(trendRows) : ''
+    );
 
     el.innerHTML =
       '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:18px;">' +
@@ -240,22 +374,14 @@
         '<div class="card"><div class="card-header"><div class="card-title">\uD83D\uDCCD Status Proses Kurban</div></div><div class="card-body">' + tracking + '</div></div>' +
       '</div>' +
 
-      '<div class="card" style="margin-bottom:18px;"><div class="card-header"><div>' +
-        '<div class="card-title">\uD83D\uDC04 Data Hewan Kurban per Tahun</div>' +
-        '<div style="font-size:11px;color:var(--text3);margin-top:2px;">Terisi otomatis dari data hewan tiap periode</div></div></div>' +
-        '<div class="card-body"><div style="display:flex;gap:28px;align-items:flex-end;overflow-x:auto;padding-bottom:8px;">' + hewanKolom + '</div>' +
-        '<div style="display:flex;gap:14px;margin-top:12px;padding-top:10px;border-top:1px solid var(--border);font-size:12px;">' +
-          '<span><b style="color:#c8922a;">\u25A0</b> Sapi</span><span><b style="color:#e8b84b;">\u25A0</b> Kambing</span><span><b style="color:#a09cf8;">\u25A0</b> Domba</span></div></div></div>' +
-
-      '<div class="card" style="margin-bottom:18px;"><div class="card-header"><div style="display:flex;align-items:center;flex-wrap:wrap;">' +
-        '<div class="card-title">\uD83D\uDC65 Data Penerima per Tahun</div>' + trendTeks(REKAP_DATA) + '</div></div>' +
-        '<div class="card-body"><div style="display:flex;align-items:flex-end;gap:24px;flex-wrap:wrap;">' + barPenerimaSvg(REKAP_DATA) + '<div>' + penerimaBaris + '</div></div></div></div>' +
+      grafHewan + grafMudhohi + grafPenerima +
 
       '<div class="card"><div class="card-header"><div>' +
         '<div class="card-title">\uD83D\uDD52 Riwayat Perubahan Data</div>' +
         '<div style="font-size:11px;color:var(--text3);margin-top:2px;">Tercatat otomatis. Tidak bisa diubah atau dihapus.</div></div></div>' +
         '<div id="audit-list" style="max-height:320px;overflow-y:auto;"><div class="empty-state" style="padding:20px;">Memuat riwayat\u2026</div></div></div>';
 
+    bindTrendPointInteractions(el);
     muatAudit();
   }
 

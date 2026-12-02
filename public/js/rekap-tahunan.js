@@ -2,7 +2,7 @@
    KurbanQu — Rekap & Statistik per Periode (otomatis dari database)
    Dimuat SETELAH admin.js. Menggantikan renderRekap() yang lama
    (input manual "+ Input Data Tahunan" tidak dipakai lagi).
-   ============================================================ *
+   ============================================================ */
 (function () {
   'use strict';
 
@@ -63,7 +63,7 @@
   bungkusDenganAlasan('deleteWarga', 'Hapus data penerima');
   bungkusDenganAlasan('clearAllPenerima', 'Hapus SEMUA penerima periode ini');
 
-  // Impor: alasan hanya diminta kalau mode "Ganti seluruh daftar"
+  // Impor: alasan hanya diminta kalau mode "Ganti seluruh daftarr"
   (function () {
     var asli = window.importConfirm;
     if (typeof asli !== 'function') return;

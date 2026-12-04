@@ -541,7 +541,7 @@
       var j = await kirim('POST', '/admin/api/periode/mulai', { tahun: v.tahun, hijriah: v.hijriah || null }, v.alasan);
       bersihkanCacheBrowser();
       notify(j.message, 'success');
-      setTimeout(function () { location.reload(); }, 900);
+      setTimeout(function () { (window.__kqSkipLogout && window.__kqSkipLogout(), location.reload()); }, 900);
     } catch (e) {
       gagal(e);
     }
@@ -586,7 +586,7 @@
       var j = await kirim('DELETE', '/admin/api/periode/' + sel.id, { konfirmasi: v.konfirmasi });
       bersihkanCacheBrowser();
       notify(j.message, 'success');
-      setTimeout(function () { location.reload(); }, 900);
+      setTimeout(function () { (window.__kqSkipLogout && window.__kqSkipLogout(), location.reload()); }, 900);
     } catch (e) {
       gagal(e);
     }
@@ -628,7 +628,7 @@
       var j = await kirim('POST', '/admin/api/periode/reset-uji', { konfirmasi: v.konfirmasi, hapus_penerima: !!v.hapus_penerima });
       bersihkanCacheBrowser();
       notify(j.message, 'success');
-      setTimeout(function () { location.reload(); }, 900);
+      setTimeout(function () { (window.__kqSkipLogout && window.__kqSkipLogout(), location.reload()); }, 900);
     } catch (e) {
       gagal(e);
     }

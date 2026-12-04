@@ -1300,6 +1300,7 @@ document.addEventListener('DOMContentLoaded', function() {
 <!-- ⭐ AKHIR TAMBAHAN JAVASCRIPT -->
 
 <script src="{{ asset('js/rekap-tahunan.js') }}?v={{ filemtime(public_path('js/rekap-tahunan.js')) }}"></script>
+<script src="{{ asset('js/stok-crud.js') }}?v={{ filemtime(public_path('js/stok-crud.js')) }}"></script>
 <!-- Auto-logout -->
 <script>
   (function(){
@@ -1314,6 +1315,12 @@ document.addEventListener('DOMContentLoaded', function() {
         skipAutoLogout = u.pathname.startsWith('/admin');
       } catch(err){ skipAutoLogout = false; }
     }, {capture:true});
+
+    // reload bukan menutup halaman: jangan logout
+    window.__kqSkipLogout = function () { skipAutoLogout = true; };
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === 'r')) skipAutoLogout = true;
+    }, true);
 
     function sendLogout() {
       if (skipAutoLogout) return;

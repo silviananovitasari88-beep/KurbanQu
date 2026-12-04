@@ -451,8 +451,9 @@ SVG;
     $updated = DB::table('distribusi')
         ->where('warga_no_kk', $nkk)
         ->update([
-            'login'      => 'sudah_login',
-            'dowload_qr' => 'sudah_login',
+            'login'        => 'sudah_login',
+            'dowload_qr'   => 'sudah_login',
+            'status_login' => 'Sudah Login',
         ]);
 
     // Fallback jika baris distribusi belum ada
@@ -462,6 +463,7 @@ SVG;
             'st_pengambilan' => 'pending',
             'login'          => 'sudah_login',
             'dowload_qr'     => 'sudah_login',
+            'status_login'   => 'Sudah Login',
             'periode_id'     => DB::table('periode_kurban')->where('is_aktif', true)->value('id'),
         ]);
     }

@@ -499,7 +499,7 @@ public function batalkanDistribusi(Request $request, $idStok)
                     'alamat' => $item->alamat ?? '-',
                     'no_telp' => $item->no_telp ?? '-',
                     'id_penerima' => $item->id_penerima,
-                    'qr_code' => $item->QR_id_qr ?? 'P' . str_pad($item->id_penerima ?? 0, 5, '0', STR_PAD_LEFT),
+                    'qr_code' => 'P' . str_pad($item->id_penerima ?? 0, 5, '0', STR_PAD_LEFT),
                     'status' => $status,
                 ];
             });
@@ -546,13 +546,14 @@ public function batalkanDistribusi(Request $request, $idStok)
         if ($idPenerimaFromCode !== null) {
             $warga = (clone $wargaQuery)
                 ->where('w.id_penerima', $idPenerimaFromCode)
+                ->where('d.periode_id', DB::table('periode_kurban')->where('is_aktif', true)->value('id'))
                 ->select('w.no_kk', 'w.nama_kk', 'w.alamat', 'w.no_telp', 'w.id_penerima', 'w.QR_id_qr',
                          'd.id_stok', 'd.st_pengambilan', 'd.mtd_pengambilan', 'q.no_antrian')
                 ->first();
         }
 
         // Jika belum ditemukan, coba cocokkan QR_id_qr langsung (numerik)
-        if (!$warga) {
+        if (!$warga && $idPenerimaFromCode === null) {
             $qrNumeric = preg_replace('/\D/', '', $qrCode);
             if ($qrNumeric !== '') {
                 $warga = (clone $wargaQuery)
@@ -561,15 +562,6 @@ public function batalkanDistribusi(Request $request, $idStok)
                              'd.id_stok', 'd.st_pengambilan', 'd.mtd_pengambilan', 'q.no_antrian')
                     ->first();
             }
-        }
-
-        // Jika masih belum, coba cocokkan dengan no_antrian di tabel qr
-        if (!$warga && $idPenerimaFromCode !== null) {
-            $warga = (clone $wargaQuery)
-                ->where('q.no_antrian', $idPenerimaFromCode)
-                ->select('w.no_kk', 'w.nama_kk', 'w.alamat', 'w.no_telp', 'w.id_penerima', 'w.QR_id_qr',
-                         'd.id_stok', 'd.st_pengambilan', 'd.mtd_pengambilan', 'q.no_antrian')
-                ->first();
         }
 
         if (!$warga) {

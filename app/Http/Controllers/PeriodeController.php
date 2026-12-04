@@ -320,7 +320,7 @@ class PeriodeController extends Controller
                     'alamat'      => $item->alamat ?? '-',
                     'no_telp'     => $item->no_telp ?? '-',
                     'id_penerima' => $item->id_penerima,
-                    'qr_code'     => $item->QR_id_qr ?? 'P' . str_pad($item->id_penerima ?? 0, 5, '0', STR_PAD_LEFT),
+                    'qr_code'     => 'P' . str_pad($item->id_penerima ?? 0, 5, '0', STR_PAD_LEFT),
                     'status'      => $status,
                 ];
             });

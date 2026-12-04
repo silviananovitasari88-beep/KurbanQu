@@ -1095,6 +1095,7 @@
   }
 </script>
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script src="{{ asset('js/kq-dialog.js') }}?v={{ filemtime(public_path('js/kq-dialog.js')) }}"></script>
 <script src="{{ asset('js/admin.js') }}?v={{ filemtime(public_path('js/admin.js')) }}"></script>
 
 <!-- ════════════════════════════════════════════════════════════════ -->

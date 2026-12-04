@@ -76,6 +76,9 @@ Route::delete('/admin/api/mudhohi/{idMudhohi}', [AdminController::class, 'delete
 // ---- [PERIODE] Rekap tahunan, periode baru, riwayat perubahan ----
 Route::get('/admin/api/rekap-tahunan', [PeriodeController::class, 'rekapTahunan'])->middleware('auth');
 Route::post('/admin/api/periode/mulai', [PeriodeController::class, 'mulaiPeriodeBaru'])->middleware('auth');
+Route::post('/admin/api/periode/reset-uji', [PeriodeController::class, 'resetUji'])->middleware('auth');
+Route::put('/admin/api/periode/{id}', [PeriodeController::class, 'ubahPeriode'])->middleware('auth');
+Route::delete('/admin/api/periode/{id}', [PeriodeController::class, 'hapusPeriode'])->middleware('auth');
 Route::get('/admin/api/audit-log', [PeriodeController::class, 'daftarAudit'])->middleware('auth');
 
 // ---- Settings & Validation ----
@@ -85,10 +88,18 @@ Route::get('/api/scan-validation', [AdminController::class, 'getQrScanValidation
 Route::get('/admin/api/scan/{qrCode}', [AdminController::class, 'scanByQrCode'])->middleware('auth');
 
 // ---- Stok Daging Kurban ----
-Route::get('/api/stok', [AdminController::class, 'getStok']);
+Route::get('/api/stok', [AdminController::class, 'getStokPublik']);               // halaman warga (angka saja)
 Route::get('/admin/api/stok', [AdminController::class, 'getStok'])->middleware('auth');
 Route::post('/admin/api/stok/tambah', [AdminController::class, 'tambahStok'])->middleware('auth');
 Route::post('/admin/api/stok/atur', [AdminController::class, 'aturStok'])->middleware('auth');
+Route::put('/admin/api/stok/mutasi/{id}', [AdminController::class, 'ubahStok'])->middleware('auth');
+Route::delete('/admin/api/stok/mutasi/{id}', [AdminController::class, 'hapusStok'])->middleware('auth');
+Route::post('/admin/api/stok/mutasi/{id}/pulihkan', [AdminController::class, 'pulihkanStok'])->middleware('auth');
+Route::post('/admin/api/stok/reset-uji', [AdminController::class, 'resetUjiStok'])->middleware('auth');
 
 Route::get('/api/hewan', [PeriodeController::class, 'getHewan']);
 Route::get('/api/mudhohi', [PeriodeController::class, 'getMudhohi']);
+
+Route::post('/admin/api/periode/reset-uji', [PeriodeController::class, 'resetUji'])->middleware('auth');
+Route::put('/admin/api/periode/{id}', [PeriodeController::class, 'ubahPeriode'])->middleware('auth');
+Route::delete('/admin/api/periode/{id}', [PeriodeController::class, 'hapusPeriode'])->middleware('auth');

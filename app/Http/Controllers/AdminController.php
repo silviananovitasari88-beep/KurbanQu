@@ -684,12 +684,16 @@ public function batalkanDistribusi(Request $request, $idStok)
         ]);
     }
 
-    // ════════════════════════════════════════
-    // ⭐ STOK KURBAN — Manajemen & Pemotongan Otomatis
-    // ════════════════════════════════════════
+    // stok: sisa dihitung dari riwayat aktif (dibatalkan_at kosong); stok_kurban hanya salinan angka
+
+    private static bool $stokSiap = false;
 
     private function initStokTables(): void
     {
+        if (self::$stokSiap) {
+            return;
+        }
+
         try {
             if (!Schema::hasTable('stok_kurban')) {
                 Schema::create('stok_kurban', function (Blueprint $table) {
@@ -699,14 +703,11 @@ public function batalkanDistribusi(Request $request, $idStok)
                     $table->integer('total_keluar')->default(0);
                     $table->timestamps();
                 });
-
+            }
+            if (!DB::table('stok_kurban')->where('id', 1)->exists()) {
                 DB::table('stok_kurban')->insert([
-                    'id'            => 1,
-                    'stok_tersedia' => 0,
-                    'total_masuk'   => 0,
-                    'total_keluar'  => 0,
-                    'created_at'    => now(),
-                    'updated_at'    => now(),
+                    'id' => 1, 'stok_tersedia' => 0, 'total_masuk' => 0, 'total_keluar' => 0,
+                    'created_at' => now(), 'updated_at' => now(),
                 ]);
             }
 
@@ -715,292 +716,212 @@ public function batalkanDistribusi(Request $request, $idStok)
                     $table->id();
                     $table->string('tipe', 30)->default('masuk'); // masuk, keluar, batal, penyesuaian
                     $table->integer('jumlah');
-                    $table->integer('stok_sebelum');
-                    $table->integer('stok_sesudah');
+                    $table->integer('delta')->default(0);          // + menambah, - mengurangi
+                    $table->integer('stok_sebelum')->default(0);
+                    $table->integer('stok_sesudah')->default(0);
                     $table->string('keterangan')->nullable();
                     $table->string('referensi')->nullable();
+                    $table->timestamp('dibatalkan_at')->nullable()->default(null);
+                    $table->string('alasan_batal', 150)->nullable();
+                    $table->unsignedBigInteger('diganti_dari')->nullable();
                     $table->timestamps();
                 });
+            } elseif (!Schema::hasColumn('stok_log', 'delta')) {
+                // upgrade dari versi lama
+                Schema::table('stok_log', function (Blueprint $table) {
+                    $table->integer('delta')->default(0)->after('jumlah');
+                    $table->timestamp('dibatalkan_at')->nullable()->default(null);
+                    $table->string('alasan_batal', 150)->nullable();
+                    $table->unsignedBigInteger('diganti_dari')->nullable();
+                });
+                DB::statement('UPDATE stok_log SET delta = stok_sesudah - stok_sebelum');
+
+                // selisih dengan stok_kurban dicatat sebagai saldo awal
+                $sum = (int) DB::table('stok_log')->sum('delta');
+                $row = DB::table('stok_kurban')->where('id', 1)->first();
+                $tersedia = $row ? (int) $row->stok_tersedia : 0;
+                if ($tersedia !== $sum) {
+                    DB::table('stok_log')->insert([
+                        'tipe' => 'penyesuaian', 'jumlah' => abs($tersedia - $sum), 'delta' => $tersedia - $sum,
+                        'stok_sebelum' => $sum, 'stok_sesudah' => $tersedia,
+                        'keterangan' => 'Saldo awal (sinkronisasi otomatis)',
+                        'created_at' => now(), 'updated_at' => now(),
+                    ]);
+                }
             }
         } catch (\Throwable $e) {
-            Log::warning('Gagal inisialisasi tabel stok di database: ' . $e->getMessage());
+            Log::warning('Gagal inisialisasi tabel stok: ' . $e->getMessage());
         }
+
+        self::$stokSiap = true;
+    }
+
+    // sisa, masuk, keluar dari riwayat aktif
+    private function stokRingkas(): array
+    {
+        $sisa = 0; $masuk = 0; $keluar = 0;
+        foreach (DB::table('stok_log')->whereNull('dibatalkan_at')->get(['tipe', 'delta']) as $r) {
+            $d = (int) $r->delta;
+            $sisa += $d;
+            if ($r->tipe === 'masuk') {
+                $masuk += $d;
+            } elseif ($r->tipe === 'keluar' || $r->tipe === 'batal') {
+                $keluar -= $d;
+            }
+        }
+        return ['sisa' => $sisa, 'masuk' => $masuk, 'keluar' => max(0, $keluar)];
+    }
+
+    // salin angka ke stok_kurban
+    private function stokSinkron(): array
+    {
+        $r = $this->stokRingkas();
+        DB::table('stok_kurban')->updateOrInsert(['id' => 1], [
+            'stok_tersedia' => $r['sisa'],
+            'total_masuk'   => $r['masuk'],
+            'total_keluar'  => $r['keluar'],
+            'updated_at'    => now(),
+        ]);
+        return $r;
+    }
+
+    // tulis satu baris riwayat (di dalam transaksi)
+    private function stokCatat(string $tipe, int $delta, ?string $keterangan, ?string $referensi = null, ?int $digantiDari = null): void
+    {
+        $sebelum = $this->stokRingkas()['sisa'];
+        DB::table('stok_log')->insert([
+            'tipe'         => $tipe,
+            'jumlah'       => abs($delta),
+            'delta'        => $delta,
+            'stok_sebelum' => $sebelum,
+            'stok_sesudah' => $sebelum + $delta,
+            'keterangan'   => $keterangan,
+            'referensi'    => $referensi,
+            'diganti_dari' => $digantiDari,
+            'created_at'   => now(),
+            'updated_at'   => now(),
+        ]);
+    }
+
+    // kunci baris agar dua permintaan tidak bentrok
+    private function stokKunci(): void
+    {
+        DB::table('stok_kurban')->where('id', 1)->lockForUpdate()->first();
     }
 
     private function getStokDataInternal(): array
     {
         $this->initStokTables();
+        $r = $this->stokRingkas();
 
-        try {
-            if (Schema::hasTable('stok_kurban')) {
-                $row = DB::table('stok_kurban')->where('id', 1)->first();
-                if ($row) {
-                    $logs = [];
-                    if (Schema::hasTable('stok_log')) {
-                        $logs = DB::table('stok_log')
-                            ->orderBy('id', 'desc')
-                            ->limit(50)
-                            ->get()
-                            ->map(fn($l) => [
-                                'id'           => $l->id,
-                                'tipe'         => $l->tipe,
-                                'jumlah'       => (int) $l->jumlah,
-                                'stok_sebelum' => (int) $l->stok_sebelum,
-                                'stok_sesudah' => (int) $l->stok_sesudah,
-                                'keterangan'   => $l->keterangan,
-                                'referensi'    => $l->referensi,
-                                'created_at'   => (string) $l->created_at,
-                            ])
-                            ->all();
-                    }
-
-                    $data = [
-                        'stok_tersedia' => (int) $row->stok_tersedia,
-                        'total_masuk'   => (int) $row->total_masuk,
-                        'total_keluar'  => (int) $row->total_keluar,
-                        'riwayat'       => $logs,
-                    ];
-
-                    Storage::disk('local')->put('stok.json', json_encode($data, JSON_PRETTY_PRINT));
-                    return $data;
-                }
-            }
-        } catch (\Throwable $e) {
-            Log::warning('Gagal query stok DB: ' . $e->getMessage());
-        }
-
-        // Fallback file JSON
-        if (Storage::disk('local')->exists('stok.json')) {
-            $json = json_decode(Storage::disk('local')->get('stok.json'), true);
-            if (is_array($json)) {
-                return array_merge([
-                    'stok_tersedia' => 0,
-                    'total_masuk'   => 0,
-                    'total_keluar'  => 0,
-                    'riwayat'       => [],
-                ], $json);
+        $semua = DB::table('stok_log')->orderBy('id')->get();
+        $saldo = 0;
+        $sesudah = [];
+        foreach ($semua as $l) {
+            if ($l->dibatalkan_at === null) {
+                $saldo += (int) $l->delta;
+                $sesudah[$l->id] = $saldo;
             }
         }
+
+        $riwayat = $semua->sortByDesc('id')->take(80)->values()->map(fn($l) => [
+            'id'           => (int) $l->id,
+            'tipe'         => $l->tipe,
+            'jumlah'       => abs((int) $l->delta),
+            'delta'        => (int) $l->delta,
+            'stok_sesudah' => $sesudah[$l->id] ?? null,
+            'keterangan'   => $l->keterangan,
+            'referensi'    => $l->referensi,
+            'dibatalkan'   => $l->dibatalkan_at !== null,
+            'alasan_batal' => $l->alasan_batal,
+            'diganti_dari' => $l->diganti_dari,
+            'bisa_ubah'    => in_array($l->tipe, ['masuk', 'penyesuaian'], true),
+            'created_at'   => (string) $l->created_at,
+        ])->all();
 
         return [
-            'stok_tersedia' => 0,
-            'total_masuk'   => 0,
-            'total_keluar'  => 0,
-            'riwayat'       => [],
+            'stok_tersedia' => $r['sisa'],
+            'total_masuk'   => $r['masuk'],
+            'total_keluar'  => $r['keluar'],
+            'riwayat'       => $riwayat,
+            'mode_uji'      => !app()->environment('production'),
         ];
     }
 
     private function tambahStokInternal(int $jumlah, ?string $keterangan = null, string $tipe = 'masuk', ?string $referensi = null): array
     {
         $this->initStokTables();
-        $now = now();
-
-        try {
-            if (Schema::hasTable('stok_kurban')) {
-                $row = DB::table('stok_kurban')->where('id', 1)->first();
-                $sebelum = $row ? (int) $row->stok_tersedia : 0;
-                $masukLama = $row ? (int) $row->total_masuk : 0;
-                $sesudah = $sebelum + $jumlah;
-
-                $update = [
-                    'stok_tersedia' => $sesudah,
-                    'updated_at'    => $now,
-                ];
-                if ($tipe === 'masuk') {
-                    $update['total_masuk'] = $masukLama + $jumlah;
-                }
-
-                if ($row) {
-                    DB::table('stok_kurban')->where('id', 1)->update($update);
-                } else {
-                    $update['id'] = 1;
-                    $update['created_at'] = $now;
-                    $update['total_keluar'] = 0;
-                    DB::table('stok_kurban')->insert($update);
-                }
-
-                if (Schema::hasTable('stok_log')) {
-                    DB::table('stok_log')->insert([
-                        'tipe'         => $tipe,
-                        'jumlah'       => $jumlah,
-                        'stok_sebelum' => $sebelum,
-                        'stok_sesudah' => $sesudah,
-                        'keterangan'   => $keterangan,
-                        'referensi'    => $referensi,
-                        'created_at'   => $now,
-                        'updated_at'   => $now,
-                    ]);
-                }
-
-                return $this->getStokDataInternal();
-            }
-        } catch (\Throwable $e) {
-            Log::warning('Gagal tambahStokInternal DB: ' . $e->getMessage());
-        }
-
-        // Fallback JSON file
-        $data = $this->getStokDataInternal();
-        $sebelum = (int) $data['stok_tersedia'];
-        $sesudah = $sebelum + $jumlah;
-        $data['stok_tersedia'] = $sesudah;
-        if ($tipe === 'masuk') {
-            $data['total_masuk'] = (int) $data['total_masuk'] + $jumlah;
-        }
-        array_unshift($data['riwayat'], [
-            'id'           => time(),
-            'tipe'         => $tipe,
-            'jumlah'       => $jumlah,
-            'stok_sebelum' => $sebelum,
-            'stok_sesudah' => $sesudah,
-            'keterangan'   => $keterangan,
-            'referensi'    => $referensi,
-            'created_at'   => $now->toDateTimeString(),
-        ]);
-        Storage::disk('local')->put('stok.json', json_encode($data, JSON_PRETTY_PRINT));
-        return $data;
+        DB::transaction(function () use ($jumlah, $keterangan, $tipe, $referensi) {
+            $this->stokKunci();
+            $this->stokCatat($tipe, abs($jumlah), $keterangan, $referensi);
+            $this->stokSinkron();
+        });
+        return $this->getStokDataInternal();
     }
 
     private function kurangiStokInternal(int $jumlah = 1, ?string $keterangan = null, ?string $referensi = null): array
     {
         $this->initStokTables();
-        $now = now();
-
-        try {
-            if (Schema::hasTable('stok_kurban')) {
-                $row = DB::table('stok_kurban')->where('id', 1)->first();
-                $sebelum = $row ? (int) $row->stok_tersedia : 0;
-                $keluarLama = $row ? (int) $row->total_keluar : 0;
-                $sesudah = max(0, $sebelum - $jumlah);
-
-                $update = [
-                    'stok_tersedia' => $sesudah,
-                    'total_keluar'  => $keluarLama + $jumlah,
-                    'updated_at'    => $now,
-                ];
-
-                if ($row) {
-                    DB::table('stok_kurban')->where('id', 1)->update($update);
-                } else {
-                    $update['id'] = 1;
-                    $update['total_masuk'] = 0;
-                    $update['created_at'] = $now;
-                    DB::table('stok_kurban')->insert($update);
-                }
-
-                if (Schema::hasTable('stok_log')) {
-                    DB::table('stok_log')->insert([
-                        'tipe'         => 'keluar',
-                        'jumlah'       => $jumlah,
-                        'stok_sebelum' => $sebelum,
-                        'stok_sesudah' => $sesudah,
-                        'keterangan'   => $keterangan,
-                        'referensi'    => $referensi,
-                        'created_at'   => $now,
-                        'updated_at'   => $now,
-                    ]);
-                }
-
-                return $this->getStokDataInternal();
-            }
-        } catch (\Throwable $e) {
-            Log::warning('Gagal kurangiStokInternal DB: ' . $e->getMessage());
-        }
-
-        // Fallback JSON file
-        $data = $this->getStokDataInternal();
-        $sebelum = (int) $data['stok_tersedia'];
-        $sesudah = max(0, $sebelum - $jumlah);
-        $data['stok_tersedia'] = $sesudah;
-        $data['total_keluar'] = (int) $data['total_keluar'] + $jumlah;
-        array_unshift($data['riwayat'], [
-            'id'           => time(),
-            'tipe'         => 'keluar',
-            'jumlah'       => $jumlah,
-            'stok_sebelum' => $sebelum,
-            'stok_sesudah' => $sesudah,
-            'keterangan'   => $keterangan,
-            'referensi'    => $referensi,
-            'created_at'   => $now->toDateTimeString(),
-        ]);
-        Storage::disk('local')->put('stok.json', json_encode($data, JSON_PRETTY_PRINT));
-        return $data;
+        DB::transaction(function () use ($jumlah, $keterangan, $referensi) {
+            $this->stokKunci();
+            $this->stokCatat('keluar', -abs($jumlah), $keterangan, $referensi);
+            $this->stokSinkron();
+        });
+        return $this->getStokDataInternal();
     }
 
     private function aturStokInternal(int $stokTersedia, ?string $keterangan = null): array
     {
         $this->initStokTables();
-        $now = now();
-        $stokTersedia = max(0, $stokTersedia);
-
-        try {
-            if (Schema::hasTable('stok_kurban')) {
-                $row = DB::table('stok_kurban')->where('id', 1)->first();
-                $sebelum = $row ? (int) $row->stok_tersedia : 0;
-
-                $update = [
-                    'stok_tersedia' => $stokTersedia,
-                    'updated_at'    => $now,
-                ];
-
-                if ($row) {
-                    DB::table('stok_kurban')->where('id', 1)->update($update);
-                } else {
-                    $update['id'] = 1;
-                    $update['total_masuk'] = $stokTersedia;
-                    $update['total_keluar'] = 0;
-                    $update['created_at'] = $now;
-                    DB::table('stok_kurban')->insert($update);
-                }
-
-                if (Schema::hasTable('stok_log')) {
-                    DB::table('stok_log')->insert([
-                        'tipe'         => 'penyesuaian',
-                        'jumlah'       => abs($stokTersedia - $sebelum),
-                        'stok_sebelum' => $sebelum,
-                        'stok_sesudah' => $stokTersedia,
-                        'keterangan'   => $keterangan ?: 'Koreksi stok oleh admin',
-                        'referensi'    => null,
-                        'created_at'   => $now,
-                        'updated_at'   => $now,
-                    ]);
-                }
-
-                return $this->getStokDataInternal();
+        DB::transaction(function () use ($stokTersedia, $keterangan) {
+            $this->stokKunci();
+            $selisih = max(0, $stokTersedia) - $this->stokRingkas()['sisa'];
+            if ($selisih !== 0) {
+                $this->stokCatat('penyesuaian', $selisih, $keterangan ?: 'Koreksi stok oleh admin');
             }
-        } catch (\Throwable $e) {
-            Log::warning('Gagal aturStokInternal DB: ' . $e->getMessage());
-        }
-
-        $data = $this->getStokDataInternal();
-        $sebelum = (int) $data['stok_tersedia'];
-        $data['stok_tersedia'] = $stokTersedia;
-        array_unshift($data['riwayat'], [
-            'id'           => time(),
-            'tipe'         => 'penyesuaian',
-            'jumlah'       => abs($stokTersedia - $sebelum),
-            'stok_sebelum' => $sebelum,
-            'stok_sesudah' => $stokTersedia,
-            'keterangan'   => $keterangan ?: 'Koreksi stok oleh admin',
-            'referensi'    => null,
-            'created_at'   => $now->toDateTimeString(),
-        ]);
-        Storage::disk('local')->put('stok.json', json_encode($data, JSON_PRETTY_PRINT));
-        return $data;
+            $this->stokSinkron();
+        });
+        return $this->getStokDataInternal();
     }
 
+    private function stokGagal(string $pesan, int $kode = 422): JsonResponse
+    {
+        return response()->json(['success' => false, 'message' => $pesan], $kode);
+    }
+
+    // GET /admin/api/stok
     public function getStok(): JsonResponse
     {
         return response()->json([
             'success' => true,
             'data'    => $this->getStokDataInternal(),
-        ]);
+        ])->header('Cache-Control', 'no-store');
+    }
+
+    // GET /api/stok: publik, hanya angka
+    public function getStokPublik(): JsonResponse
+    {
+        $d = $this->getStokDataInternal();
+        $terakhir = DB::table('stok_log')->whereNull('dibatalkan_at')->max('created_at');
+
+        return response()->json([
+            'success'  => true,
+            'tersedia' => $d['stok_tersedia'],
+            'terpakai' => $d['total_keluar'],
+            'diperbarui' => $terakhir,
+            'data'     => [
+                'stok_tersedia' => $d['stok_tersedia'],
+                'total_masuk'   => $d['total_masuk'],
+                'total_keluar'  => $d['total_keluar'],
+            ],
+        ])->header('Cache-Control', 'no-store');
     }
 
     public function tambahStok(Request $request): JsonResponse
     {
         $data = $request->validate([
-            'jumlah'     => ['required', 'integer', 'min:1'],
-            'keterangan' => ['nullable', 'string', 'max:255'],
+            'jumlah'     => ['required', 'integer', 'min:1', 'max:100000'],
+            'keterangan' => ['nullable', 'string', 'max:150'],
         ]);
 
         $keterangan = trim($data['keterangan'] ?? '');
@@ -1020,8 +941,8 @@ public function batalkanDistribusi(Request $request, $idStok)
     public function aturStok(Request $request): JsonResponse
     {
         $data = $request->validate([
-            'stok_tersedia' => ['required', 'integer', 'min:0'],
-            'keterangan'    => ['nullable', 'string', 'max:255'],
+            'stok_tersedia' => ['required', 'integer', 'min:0', 'max:1000000'],
+            'keterangan'    => ['nullable', 'string', 'max:150'],
         ]);
 
         $updated = $this->aturStokInternal($data['stok_tersedia'], $data['keterangan'] ?? null);
@@ -1031,5 +952,145 @@ public function batalkanDistribusi(Request $request, $idStok)
             'message' => "Stok berhasil disetel menjadi {$data['stok_tersedia']} paket.",
             'data'    => $updated,
         ]);
+    }
+
+    // PUT /admin/api/stok/mutasi/{id}
+    public function ubahStok(Request $request, int $id): JsonResponse
+    {
+        $this->initStokTables();
+        $d = $request->validate([
+            'jumlah'     => ['nullable', 'integer', 'min:1', 'max:100000'],
+            'keterangan' => ['nullable', 'string', 'max:150'],
+        ]);
+
+        $hasil = DB::transaction(function () use ($d, $id) {
+            $this->stokKunci();
+            $r   = $this->stokRingkas();
+            $row = DB::table('stok_log')->where('id', $id)->lockForUpdate()->first();
+
+            if (!$row)                        return $this->stokGagal('Entri tidak ditemukan.', 404);
+            if ($row->dibatalkan_at !== null) return $this->stokGagal('Entri sudah dihapus. Pulihkan dulu jika ingin diubah.');
+            if (!in_array($row->tipe, ['masuk', 'penyesuaian'], true)) {
+                return $this->stokGagal('Hanya entri "Masuk" dan "Koreksi" yang bisa diubah. Pengambilan warga dikelola otomatis.');
+            }
+
+            $ket = array_key_exists('keterangan', $d) && $d['keterangan'] !== null ? $d['keterangan'] : $row->keterangan;
+            $deltaBaru = isset($d['jumlah'])
+                ? ((int) $row->delta < 0 ? -(int) $d['jumlah'] : (int) $d['jumlah'])
+                : (int) $row->delta;
+
+            if ($deltaBaru === (int) $row->delta) {
+                DB::table('stok_log')->where('id', $id)->update(['keterangan' => $ket, 'updated_at' => now()]);
+                return null;
+            }
+
+            $sisaBaru = $r['sisa'] - (int) $row->delta + $deltaBaru;
+            if ($sisaBaru < 0) {
+                return $this->stokGagal('Tidak bisa: sisa stok akan menjadi ' . $sisaBaru . ' karena ' . $r['keluar'] . ' paket sudah keluar.');
+            }
+
+            DB::table('stok_log')->where('id', $id)->update([
+                'dibatalkan_at' => now(), 'alasan_batal' => 'Diganti oleh edit', 'updated_at' => now(),
+            ]);
+            $this->stokCatat($row->tipe, $deltaBaru, $ket, $row->referensi, $id);
+            $this->stokSinkron();
+            return null;
+        });
+
+        if ($hasil instanceof JsonResponse) {
+            return $hasil;
+        }
+        return response()->json(['success' => true, 'message' => 'Entri diperbarui.', 'data' => $this->getStokDataInternal()]);
+    }
+
+    // DELETE /admin/api/stok/mutasi/{id}: hapus lunak
+    public function hapusStok(Request $request, int $id): JsonResponse
+    {
+        $this->initStokTables();
+
+        $hasil = DB::transaction(function () use ($request, $id) {
+            $this->stokKunci();
+            $r   = $this->stokRingkas();
+            $row = DB::table('stok_log')->where('id', $id)->lockForUpdate()->first();
+
+            if (!$row)                        return $this->stokGagal('Entri tidak ditemukan.', 404);
+            if ($row->dibatalkan_at !== null) return $this->stokGagal('Entri sudah dihapus sebelumnya.');
+            if (!in_array($row->tipe, ['masuk', 'penyesuaian'], true)) {
+                return $this->stokGagal('Pengambilan warga tidak dihapus dari sini. Batalkan status "sudah diambil" di Tabel Distribusi.');
+            }
+
+            $sisaBaru = $r['sisa'] - (int) $row->delta;
+            if ($sisaBaru < 0) {
+                return $this->stokGagal('Tidak bisa dihapus: sisa stok akan menjadi ' . $sisaBaru . ' karena ' . $r['keluar'] . ' paket sudah keluar.');
+            }
+
+            $alasan = trim((string) $request->input('alasan', ''));
+            DB::table('stok_log')->where('id', $id)->update([
+                'dibatalkan_at' => now(),
+                'alasan_batal'  => $alasan !== '' ? mb_substr($alasan, 0, 150) : 'Dihapus admin',
+                'updated_at'    => now(),
+            ]);
+            $this->stokSinkron();
+            return null;
+        });
+
+        if ($hasil instanceof JsonResponse) {
+            return $hasil;
+        }
+        return response()->json(['success' => true, 'message' => 'Entri dihapus. Bisa dipulihkan dari riwayat.', 'data' => $this->getStokDataInternal()]);
+    }
+
+    // POST /admin/api/stok/mutasi/{id}/pulihkan
+    public function pulihkanStok(int $id): JsonResponse
+    {
+        $this->initStokTables();
+
+        $hasil = DB::transaction(function () use ($id) {
+            $this->stokKunci();
+            $r   = $this->stokRingkas();
+            $row = DB::table('stok_log')->where('id', $id)->lockForUpdate()->first();
+
+            if (!$row)                        return $this->stokGagal('Entri tidak ditemukan.', 404);
+            if ($row->dibatalkan_at === null) return $this->stokGagal('Entri ini masih aktif.');
+            if ($row->alasan_batal === 'Diganti oleh edit') {
+                return $this->stokGagal('Entri ini sudah digantikan hasil edit. Ubah entri yang baru.');
+            }
+
+            $sisaBaru = $r['sisa'] + (int) $row->delta;
+            if ($sisaBaru < 0) {
+                return $this->stokGagal('Tidak bisa dipulihkan: sisa stok akan menjadi ' . $sisaBaru . '.');
+            }
+
+            DB::table('stok_log')->where('id', $id)->update([
+                'dibatalkan_at' => null, 'alasan_batal' => null, 'updated_at' => now(),
+            ]);
+            $this->stokSinkron();
+            return null;
+        });
+
+        if ($hasil instanceof JsonResponse) {
+            return $hasil;
+        }
+        return response()->json(['success' => true, 'message' => 'Entri dipulihkan.', 'data' => $this->getStokDataInternal()]);
+    }
+
+    // POST /admin/api/stok/reset-uji: hanya mode uji
+    public function resetUjiStok(Request $request): JsonResponse
+    {
+        if (app()->environment('production')) {
+            return $this->stokGagal('Reset uji coba dinonaktifkan di mode production.', 403);
+        }
+        if ($request->input('konfirmasi') !== 'RESET') {
+            return $this->stokGagal('Ketik RESET untuk mengonfirmasi.');
+        }
+
+        $this->initStokTables();
+        DB::transaction(function () {
+            $this->stokKunci();
+            DB::table('stok_log')->delete();
+            $this->stokSinkron();
+        });
+
+        return response()->json(['success' => true, 'message' => 'Semua data stok uji coba dihapus. Stok kembali 0.', 'data' => $this->getStokDataInternal()]);
     }
 }

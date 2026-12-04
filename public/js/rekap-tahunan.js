@@ -1,8 +1,4 @@
-/* ============================================================
-   KurbanQu — Rekap & Statistik per Periode (otomatis dari database)
-   Dimuat SETELAH admin.js. Menggantikan renderRekap() yang lama
-   (input manual "+ Input Data Tahunan" tidak dipakai lagi).
-   ============================================================ */
+/* Rekap & statistik per periode, data dari database. Muat setelah admin.js. */
 (function () {
   'use strict';
 
@@ -18,11 +14,12 @@
   }
 
   function notify(msg, type) {
-    if (typeof window.toast === 'function') window.toast(msg, type || 'info');
+    if (window.KQ) window.KQ.toast(msg, type || 'info');
+    else if (typeof window.toast === 'function') window.toast(msg, type || 'info');
     else alert(msg);
   }
 
-  // ─── 1) Alasan wajib untuk aksi hapus (dicatat di riwayat perubahan) ───
+  // alasan wajib untuk aksi hapus
   window.__alasanAudit = null;
   var _fetch = window.fetch.bind(window);
   window.fetch = function (input, init) {
@@ -35,54 +32,88 @@
         'X-Alasan': encodeURIComponent(window.__alasanAudit)
       });
     }
-    return _fetch(input, init);
+    var hasil = _fetch(input, init);
+    if (method !== 'GET' && url.indexOf('/admin/api/') === 0 && url.indexOf('/admin/api/rekap') !== 0 &&
+        typeof window.refreshRekapTren === 'function') {
+      hasil.then(function () { window.refreshRekapTren(); }, function () {});
+    }
+    var m = url.match(/^\/admin\/api\/distribusi\/([^/]+)\/(manual|batalkan)/);
+    if (m && method === 'POST') hasil.then(function (r) { sinkronDistribusi(m[2], init, r); }, function () {});
+    return hasil;
   };
 
-  function mintaAlasan(judul) {
-    var a = prompt(judul + '\n\nAlasan (wajib, akan tercatat di riwayat perubahan):');
-    if (!a || !a.trim()) {
-      notify('Dibatalkan: alasan wajib diisi', 'error');
-      return null;
-    }
-    return a.trim();
+  // samakan status ambil di tabel distribusi, daftar penerima, dan dashboard
+  async function sinkronDistribusi(aksi, init, res) {
+    try {
+      var j = await res.clone().json();
+      if (!j.success) return;
+      var nkk = '';
+      try { nkk = String(JSON.parse(init.body).warga_no_kk || '').replace(/\D/g, ''); } catch (e) {}
+      var metode = '';
+      try { metode = JSON.parse(init.body).metode || ''; } catch (e) {}
+      if (nkk && typeof loadPenerima === 'function') {
+        var p = loadPenerima().find(function (x) { return String(x.nkk || '').replace(/\D/g, '') === nkk; });
+        if (p) {
+          var key = String(p.id_penerima);
+          if (aksi === 'manual') {
+            penerimaClaimedSet.add(key);
+            penerimaClaimMethod[key] = metode === 'QR' ? 'QR' : 'Manual';
+          } else {
+            penerimaClaimedSet.delete(key);
+            delete penerimaClaimMethod[key];
+          }
+          savePenerimaDistState();
+        }
+      }
+      if (typeof refreshDistribusiSnapshot === 'function') await refreshDistribusiSnapshot();
+      if (typeof updateDistStats === 'function') updateDistStats();
+      if (typeof renderDashboard === 'function') renderDashboard();
+      if (currentPage === 'tabel' && typeof renderTabelDistribusi === 'function') renderTabelDistribusi();
+      if (currentPage === 'upload' && typeof renderPenerimaPage === 'function') renderPenerimaPage();
+    } catch (e) { /* tidak mengganggu alur utama */ }
   }
 
-  function bungkusDenganAlasan(namaFungsi, judul) {
-    var asli = window[namaFungsi];
-    if (typeof asli !== 'function') return;
-    window[namaFungsi] = function () {
-      var a = mintaAlasan(judul);
-      if (!a) return;
-      window.__alasanAudit = a;
-      try { return asli.apply(this, arguments); }
-      finally { window.__alasanAudit = null; }
-    };
+  // confirm bawaan jadi pop-up + alasan
+  function pasangGuard() {
+    if (!window.KQ) return;
+    KQ.guard('deleteHewan',       { title: 'Hapus data hewan?',          okText: 'Hapus',       danger: true, icon: 'trash', reason: true });
+    KQ.guard('deleteWarga',       { title: 'Hapus data penerima?',       okText: 'Hapus',       danger: true, icon: 'trash', reason: true, skipFirstLine: true });
+    KQ.guard('clearAllPenerima',  { title: 'Hapus semua penerima?',      okText: 'Hapus semua', danger: true, icon: 'trash', reason: true });
+    KQ.guard('logout',            { title: 'Keluar dari akun?',          okText: 'Keluar',      icon: 'logout' });
+    KQ.guard('submitKoreksiStokAction', { title: 'Setel ulang stok?',    okText: 'Setel ulang', icon: 'edit' });
   }
+  pasangGuard();
 
-  bungkusDenganAlasan('deleteHewan', 'Hapus data hewan');
-  bungkusDenganAlasan('deleteWarga', 'Hapus data penerima');
-  bungkusDenganAlasan('clearAllPenerima', 'Hapus SEMUA penerima periode ini');
-
-  // Impor: alasan hanya diminta kalau mode "Ganti seluruh daftarr"
+  // impor: alasan hanya untuk mode ganti seluruh daftar
   (function () {
     var asli = window.importConfirm;
-    if (typeof asli !== 'function') return;
+    if (typeof asli !== 'function' || !window.KQ) return;
     window.importConfirm = function () {
+      var self = this, args = arguments;
       var mode = document.querySelector('input[name="import-mode"]:checked');
       if (mode && mode.value === 'replace') {
-        var a = mintaAlasan('Ganti seluruh daftar penerima periode ini');
-        if (!a) return;
-        window.__alasanAudit = a;
-        try { return asli.apply(this, arguments); }
-        finally { window.__alasanAudit = null; }
+        KQ.open({
+          icon: 'edit', danger: true, title: 'Ganti seluruh daftar?',
+          message: 'Daftar penerima periode ini akan diganti dengan isi file.',
+          fields: [{ name: 'alasan', label: 'Alasan (tercatat di riwayat)', required: true, placeholder: 'Contoh: salah unggah file', maxlength: 150 }],
+          okText: 'Ganti daftar'
+        }).then(function (v) {
+          if (!v) return;
+          window.__alasanAudit = v.alasan;
+          try { asli.apply(self, args); } finally { window.__alasanAudit = null; }
+        });
+        return;
       }
       return asli.apply(this, arguments);
     };
   })();
 
-  // ─── 2) Rekap per periode ───
+  // rekap per periode
   var REKAP_DATA = [];
   var REKAP_SEL = null;
+  var MODE_UJI = false;
+  var AUDIT_LIMIT = 20;
+  var AUDIT_ID = null;
 
   if (window.PAGE_TITLES) {
     window.PAGE_TITLES.rekap = ['Rekap & Statistik', 'Ringkasan pelaksanaan kurban per periode'];
@@ -93,21 +124,46 @@
       .then(function (r) { return r.json(); });
   }
 
-  var TREND_YEARS = ['2020', '2021', '2022', '2023', '2024', '2025'];
+  // rentang tahun mengikuti data
+  var TREND_YEARS = [];
+  var lastSig = null;
 
-  function trendSvg(series, unit, axisMax, tickStep) {
+  function setTrendYears(rows) {
+    var ys = rows.map(function (p) { return parseInt(p.tahun, 10); }).filter(function (n) { return isFinite(n); });
+    TREND_YEARS = [];
+    if (!ys.length) return;
+    var lo = Math.min.apply(null, ys), hi = Math.max.apply(null, ys);
+    if (hi - lo > 9) lo = hi - 9;               // maksimal 10 tahun terakhir
+    for (var y = lo; y <= hi; y++) TREND_YEARS.push(String(y));
+  }
+  function rentang() {
+    if (!TREND_YEARS.length) return '';
+    var a = TREND_YEARS[0], b = TREND_YEARS[TREND_YEARS.length - 1];
+    return ' (' + (a === b ? a : a + '–' + b) + ')';
+  }
+  function niceStep(x) {
+    var steps = [1, 2, 5], mag = 1;
+    for (;;) {
+      for (var i = 0; i < steps.length; i++) if (steps[i] * mag >= x) return steps[i] * mag;
+      mag *= 10;
+    }
+  }
+
+  function trendSvg(series, unit, minMax) {
     var width = 760, height = 228, left = 90, right = 744, top = 32, bottom = 178;
     var plotWidth = right - left, plotHeight = bottom - top;
+    var n = TREND_YEARS.length;
     var values = [];
     series.forEach(function (item) {
       item.values.forEach(function (value) {
         if (typeof value === 'number' && isFinite(value)) values.push(value);
       });
     });
-    var maxValue = Math.max.apply(null, [axisMax, tickStep].concat(values));
+    var maxValue = Math.max.apply(null, [minMax || 4].concat(values));
+    var tickStep = niceStep(maxValue / 4);
     var maxY = Math.ceil(maxValue / tickStep) * tickStep;
     var glowId = 'trendGlow-' + unit.toLowerCase();
-    var xAt = function (index) { return left + plotWidth * index / (TREND_YEARS.length - 1); };
+    var xAt = function (index) { return n < 2 ? (left + right) / 2 : left + plotWidth * index / (n - 1); };
     var yAt = function (value) { return bottom - value / maxY * plotHeight; };
     var grid = '';
     for (var value = 0; value <= maxY; value += tickStep) {
@@ -142,9 +198,9 @@
         var offset = series.length > 1 ? (seriesIndex - (series.length - 1) / 2) * 20 : 0;
         var labelX = Math.max(left + labelWidth / 2, Math.min(right - labelWidth / 2, x + offset));
         var labelY = Math.max(5, y - 23 - (series.length > 1 && seriesIndex === 1 ? 9 : 0));
-        points += '<g class="trend-point" tabindex="0" role="button" aria-expanded="false" aria-label="' +
-          esc(TREND_YEARS[index] + ': ' + item.label + ', ' + pointValue + ' ' + unit + '. Klik untuk menampilkan nilai.') + '">' +
-          '<circle class="trend-hit-area" cx="' + pointX + '" cy="' + y + '" r="6" fill="transparent" pointer-events="all"/>' +
+        points += '<g class="trend-point" tabindex="0" role="img" aria-label="' +
+          esc(TREND_YEARS[index] + ': ' + item.label + ', ' + pointValue + ' ' + unit) + '">' +
+          '<circle class="trend-hit-area" cx="' + pointX + '" cy="' + y + '" r="13" fill="transparent" pointer-events="all"/>' +
           '<circle class="trend-dot" cx="' + pointX + '" cy="' + y + '" r="4.5" fill="' + item.color + '" stroke="var(--bg2)" stroke-width="2"/>' +
           '<g class="trend-value"><rect x="' + (labelX - labelWidth / 2) + '" y="' + labelY + '" width="' + labelWidth + '" height="19" rx="6" fill="' + item.color + '" opacity=".20"/>' +
           '<text x="' + labelX + '" y="' + (labelY + 13) + '" text-anchor="middle" fill="var(--text)" font-size="11" font-weight="700">' + pointValue + '</text></g></g>';
@@ -152,41 +208,51 @@
       flushSegment();
     });
 
-    return '<svg viewBox="0 0 ' + width + ' ' + height + '" style="display:block;width:100%;height:auto;" role="img" aria-label="Grafik tren ' + esc(unit) + ' tahun 2020 sampai 2025">' +
-      '<style>.trend-point{cursor:pointer;outline:none}.trend-value{opacity:0;transition:opacity .28s ease;pointer-events:none}.trend-point--shown .trend-value{opacity:1}.trend-point:focus .trend-dot{stroke:var(--text);stroke-width:3}@media(prefers-reduced-motion:reduce){.trend-value{transition:none}}</style>' +
+    var css = '.trend-point{cursor:pointer;outline:none}' +
+      '.trend-value{opacity:0;transform:translateY(5px);transition:opacity .22s ease,transform .22s ease;pointer-events:none}' +
+      '.trend-dot{transform-box:fill-box;transform-origin:center;transition:transform .2s ease}' +
+      '.trend-point:hover .trend-value,.trend-point:focus-visible .trend-value,.trend-point--shown .trend-value{opacity:1;transform:translateY(0)}' +
+      '.trend-point:hover .trend-dot,.trend-point:focus-visible .trend-dot,.trend-point--shown .trend-dot{transform:scale(1.35)}' +
+      '@media(prefers-reduced-motion:reduce){.trend-value,.trend-dot{transition:none}}';
+
+    return '<svg viewBox="0 0 ' + width + ' ' + height + '" style="display:block;width:100%;height:auto;" role="img" aria-label="Grafik tren ' + esc(unit) + '">' +
+      '<style>' + css + '</style>' +
       '<defs><filter id="' + glowId + '" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="2.5" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>' +
       '<text x="12" y="' + (top + plotHeight / 2) + '" text-anchor="middle" fill="var(--text3)" font-size="10" transform="rotate(-90 12 ' + (top + plotHeight / 2) + ')">' + esc(unit) + '</text>' +
       grid + paths + points + xLabels + '</svg>';
   }
 
-  function chartCard(title, subtitle, series, unit, axisMax, tickStep, simulated, actions) {
+  function chartCard(title, subtitle, series, unit, minMax, actions) {
     var legend = series.map(function (item) {
       return '<span style="display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--text2);">' +
         '<span style="width:18px;border-top:2px solid ' + item.color + ';display:inline-block;"></span>' + esc(item.label) + '</span>';
     }).join('');
+    var ada = series.some(function (s) {
+      return s.values.some(function (v) { return typeof v === 'number' && isFinite(v); });
+    });
     return '<div class="card" style="margin-bottom:18px;"><div class="card-header" style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">' +
       '<div><div class="card-title">' + esc(title) + '</div><div style="font-size:11px;color:var(--text3);margin-top:4px;">' + esc(subtitle) + '</div></div>' +
-      '<span style="font-size:10px;font-weight:700;letter-spacing:.4px;padding:5px 8px;border-radius:20px;background:' + (simulated ? 'var(--amber-bg)' : 'var(--green-bg)') + ';color:' + (simulated ? 'var(--amber)' : 'var(--green)') + ';white-space:nowrap;">' +
-      (simulated ? 'DATA SIMULASI' : 'DATA TERCATAT') + '</span>' + (actions || '') + '</div>' +
-      '<div class="card-body" style="padding-top:8px;">' + trendSvg(series, unit, axisMax, tickStep) +
-      '<div style="display:flex;justify-content:center;gap:22px;flex-wrap:wrap;margin-top:4px;">' + legend + '</div>' +
-      '<div style="font-size:10px;color:var(--text3);text-align:center;margin-top:8px;">' +
-      (simulated ? 'Contoh ilustrasi skala RW, bukan catatan aktual.' : 'Tahun tanpa catatan lengkap tidak diplot.') + '</div></div></div>';
+      '<span style="font-size:10px;font-weight:700;letter-spacing:.4px;padding:5px 8px;border-radius:20px;background:var(--green-bg);color:var(--green);white-space:nowrap;">DATA REALTIME</span>' + (actions || '') + '</div>' +
+      '<div class="card-body" style="padding-top:8px;">' +
+      (ada
+        ? trendSvg(series, unit, minMax) +
+          '<div style="display:flex;justify-content:center;gap:22px;flex-wrap:wrap;margin-top:4px;">' + legend + '</div>' +
+          '<div style="font-size:10px;color:var(--text3);text-align:center;margin-top:8px;">Arahkan kursor ke titik untuk melihat angka. Tahun tanpa catatan tidak diplot.</div>'
+        : '<div class="empty-state" style="padding:24px;">Belum ada data untuk grafik ini.</div>') +
+      '</div></div>';
   }
 
   function bindTrendPointInteractions(container) {
+    // desktop: hover (CSS). layar sentuh: ketuk titik
+    var canHover = window.matchMedia && window.matchMedia('(hover: hover)').matches;
+    if (canHover) return;
     Array.prototype.forEach.call(container.querySelectorAll('.trend-point'), function (point) {
-      function toggleValue() {
-        var shown = point.classList.toggle('trend-point--shown');
-        point.setAttribute('aria-expanded', shown ? 'true' : 'false');
-      }
-
-      point.addEventListener('click', toggleValue);
-      point.addEventListener('keydown', function (event) {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          toggleValue();
-        }
+      point.addEventListener('click', function () {
+        var was = point.classList.contains('trend-point--shown');
+        Array.prototype.forEach.call(container.querySelectorAll('.trend-point--shown'), function (p) {
+          p.classList.remove('trend-point--shown');
+        });
+        if (!was) point.classList.add('trend-point--shown');
       });
     });
   }
@@ -204,6 +270,11 @@
     return p.tahun + (p.hijriah ? ' (' + p.hijriah + ')' : '') + (p.aktif ? ' \u2014 aktif' : ' \u2014 arsip');
   }
 
+  function btnIkon(onclick, ikon, judul) {
+    return '<button onclick="' + onclick + '" title="' + esc(judul) + '" aria-label="' + esc(judul) + '" ' +
+      'style="width:34px;height:34px;border:1px solid var(--border2);background:var(--bg3);border-radius:9px;cursor:pointer;font-size:14px;">' + ikon + '</button>';
+  }
+
   async function renderRekap() {
     var el = document.getElementById('rekap-content');
     if (!el) return;
@@ -211,44 +282,26 @@
     try {
       var j = await getJson('/admin/api/rekap-tahunan');
       REKAP_DATA = (j && j.data) || [];
+      MODE_UJI = !!(j && j.mode_uji);
     } catch (e) {
       el.innerHTML = '<div class="empty-state"><div class="empty-ico">\u26A0\uFE0F</div>Gagal memuat rekap. Coba muat ulang halaman.</div>';
       return;
     }
 
+    lastSig = JSON.stringify(REKAP_DATA);
+    setTrendYears(REKAP_DATA);
+
     if (!REKAP_DATA.length) {
-      var contohHewan = [
-        { sapi: 1, kambing: 3, domba: 1 },
-        { sapi: 2, kambing: 3, domba: 2 },
-        { sapi: 2, kambing: 4, domba: 2 },
-        { sapi: 2, kambing: 5, domba: 2 },
-        { sapi: 3, kambing: 4, domba: 2 },
-        { sapi: 2, kambing: 5, domba: 3 }
-      ];
-      var pesertaSapiContoh = [[5], [6, 5], [7, 6], [6, 7], [7, 6, 6], [7, 5]];
-      var mudhohiContoh = contohHewan.map(function (stat, index) {
-        return pesertaSapiContoh[index].reduce(function (total, count) { return total + count; }, 0) + stat.kambing + stat.domba;
-      });
-      el.innerHTML = '<div class="empty-state"><div class="empty-ico">\uD83D\uDCCA</div>Belum ada periode kurban. Grafik berikut hanya simulasi.</div>' +
-        chartCard('Tren Jumlah Hewan Kurban (2020\u20132025)', 'Perkembangan sapi, kambing, dan domba di lingkungan RW.', [
-          { label: 'Sapi', color: '#c8922a', values: contohHewan.map(function (p) { return p.sapi; }) },
-          { label: 'Kambing', color: '#4ecb71', values: contohHewan.map(function (p) { return p.kambing; }) },
-          { label: 'Domba', color: '#a09cf8', values: contohHewan.map(function (p) { return p.domba; }) }
-        ], 'Ekor', 4, 1, true) +
-        chartCard('Tren Jumlah Mudhohi (2020\u20132025)', 'Simulasi memakai peserta sapi per ekor; kambing dan domba satu orang per ekor.', [
-          { label: 'Mudhohi', color: '#f0ebe3', values: mudhohiContoh }
-        ], 'Orang', 28, 7, true) +
-        chartCard('Tren Jumlah Penerima Daging Kurban (2020\u20132025)', 'Jumlah paket daging yang dibagikan setiap tahun.', [
-          { label: 'Paket daging', color: '#4ecb71', values: [150, 190, 235, 280, 330, 375] }
-        ], 'Bungkus', 400, 100, true);
-      bindTrendPointInteractions(el);
+      el.innerHTML = '<div class="empty-state"><div class="empty-ico">\uD83D\uDCCA</div>Belum ada periode kurban.<br><button onclick="mulaiPeriodeBaru()" style="margin-top:14px;padding:8px 16px;font-size:12px;font-weight:700;border:none;background:var(--gold);color:#fff;border-radius:8px;cursor:pointer;">+ Buat periode pertama</button></div>';
       return;
     }
+
 
     var aktif = REKAP_DATA.filter(function (p) { return p.aktif; })[0] || REKAP_DATA[REKAP_DATA.length - 1];
     if (!REKAP_SEL || !REKAP_DATA.some(function (p) { return p.tahun === REKAP_SEL; })) REKAP_SEL = aktif.tahun;
     var sel = REKAP_DATA.filter(function (p) { return p.tahun === REKAP_SEL; })[0];
 
+    AUDIT_ID = sel.id;
     var sub = document.querySelector('#pg-rekap > div:first-child > div:nth-child(2)');
     if (sub) sub.textContent = 'Ringkasan pelaksanaan kurban ' + (sel.hijriah || sel.tahun);
 
@@ -284,11 +337,6 @@
     });
     var trendByYear = {};
     trendRows.forEach(function (p) { trendByYear[String(p.tahun)] = p; });
-    var hasAnimalTrend = trendRows.length > 0;
-    var hasMudhohiTrend = trendRows.some(function (p) {
-      return p.mudhohi !== null && p.mudhohi !== undefined && isFinite(Number(p.mudhohi));
-    });
-    var hasPenerimaTrend = trendRows.length > 0;
 
     function actualTrendValues(key) {
       return TREND_YEARS.map(function (year) {
@@ -298,62 +346,42 @@
       });
     }
 
-    var simulatedAnimals = [
-      { sapi: 1, kambing: 3, domba: 1 },
-      { sapi: 2, kambing: 3, domba: 2 },
-      { sapi: 2, kambing: 4, domba: 2 },
-      { sapi: 2, kambing: 5, domba: 2 },
-      { sapi: 3, kambing: 4, domba: 2 },
-      { sapi: 2, kambing: 5, domba: 3 }
-    ];
-    var simulatedCowParticipants = [[5], [6, 5], [7, 6], [6, 7], [7, 6, 6], [7, 5]];
-    var simulatedMudhohi = simulatedAnimals.map(function (stat, index) {
-      return simulatedCowParticipants[index].reduce(function (total, count) { return total + count; }, 0) + stat.kambing + stat.domba;
-    });
-    var hewanData = hasAnimalTrend ? {
-      sapi: actualTrendValues('sapi'),
-      kambing: actualTrendValues('kambing'),
-      domba: actualTrendValues('domba')
-    } : {
-      sapi: simulatedAnimals.map(function (p) { return p.sapi; }),
-      kambing: simulatedAnimals.map(function (p) { return p.kambing; }),
-      domba: simulatedAnimals.map(function (p) { return p.domba; })
-    };
-    var mudhohiData = hasMudhohiTrend ? actualTrendValues('mudhohi') : simulatedMudhohi;
-    var penerimaData = hasPenerimaTrend ? actualTrendValues('penerima') : [150, 190, 235, 280, 330, 375];
-
     var grafHewan = chartCard(
-      'Tren Jumlah Hewan Kurban (2020\u20132025)',
-      'Perkembangan sapi, kambing, dan domba di lingkungan RW.',
+      'Tren Jumlah Hewan Kurban' + rentang(),
+      'Perkembangan sapi, kambing, dan domba sesuai data yang diinput admin.',
       [
-        { label: 'Sapi', color: '#c8922a', values: hewanData.sapi },
-        { label: 'Kambing', color: '#4ecb71', values: hewanData.kambing },
-        { label: 'Domba', color: '#a09cf8', values: hewanData.domba }
+        { label: 'Sapi', color: '#c8922a', values: actualTrendValues('sapi') },
+        { label: 'Kambing', color: '#4ecb71', values: actualTrendValues('kambing') },
+        { label: 'Domba', color: '#a09cf8', values: actualTrendValues('domba') }
       ],
-      'Ekor', 4, 1, !hasAnimalTrend
+      'Ekor', 4
     );
     var grafMudhohi = chartCard(
-      'Tren Jumlah Mudhohi (2020\u20132025)',
+      'Tren Jumlah Mudhohi' + rentang(),
       'Sapi memakai jumlah peserta yang tercatat; kambing dan domba dihitung satu orang per ekor.',
-      [{ label: 'Mudhohi', color: '#f0ebe3', values: mudhohiData }],
-      'Orang', 28, 7, !hasMudhohiTrend
+      [{ label: 'Mudhohi', color: '#f0ebe3', values: actualTrendValues('mudhohi') }],
+      'Orang', 7
     );
     var grafPenerima = chartCard(
-      'Tren Jumlah Penerima Daging Kurban (2020\u20132025)',
+      'Tren Jumlah Penerima Daging Kurban' + rentang(),
       'Jumlah paket daging yang dibagikan setiap tahun.',
-      [{ label: 'Paket daging', color: '#4ecb71', values: penerimaData }],
-      'Bungkus', 400, 100, !hasPenerimaTrend,
-      hasPenerimaTrend ? trendTeks(trendRows) : ''
+      [{ label: 'Paket daging', color: '#4ecb71', values: actualTrendValues('penerima') }],
+      'Bungkus', 10,
+      trendTeks(trendRows)
     );
+
 
     el.innerHTML =
       '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:18px;">' +
         '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' +
           '<label style="font-size:12px;color:var(--text3);font-weight:600;">Periode</label>' +
           '<select id="rekap-periode" onchange="rekapPilihPeriode(this.value)" style="background:var(--bg3);border:1px solid var(--border2);border-radius:9px;padding:8px 12px;font-size:13px;color:var(--text);font-family:inherit;">' + opsi + '</select>' +
+          btnIkon('rekapEditPeriode()', '\u270F\uFE0F', 'Edit label periode') +
+          (MODE_UJI ? btnIkon('rekapHapusPeriode()', '\uD83D\uDDD1\uFE0F', sel.aktif ? 'Batalkan periode ini' : 'Hapus periode ini') : '') +
           badgeArsip +
         '</div>' +
         '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+          (MODE_UJI ? '<button onclick="rekapResetUji()" style="padding:6px 12px;font-size:11px;font-weight:700;border:1px dashed var(--red);background:transparent;color:var(--red);border-radius:8px;cursor:pointer;">\uD83E\uDDEA Reset Uji Coba</button>' : '') +
           '<button onclick="downloadSemuaDataTahunan()" style="padding:6px 12px;font-size:11px;font-weight:700;border:1px solid var(--text3);background:var(--bg3);color:var(--text2);border-radius:8px;cursor:pointer;">\u2193 Download Semua</button>' +
           '<button onclick="mulaiPeriodeBaru()" style="padding:6px 14px;font-size:12px;font-weight:700;border:none;background:var(--gold);color:#fff;border-radius:8px;cursor:pointer;">+ Mulai Periode Baru</button>' +
         '</div>' +
@@ -385,14 +413,15 @@
     muatAudit();
   }
 
-  // ─── 3) Riwayat perubahan (diperbarui otomatis tiap 10 detik) ───
+  // riwayat perubahan
   var AKSI = {
     tambah_hewan: 'Tambah hewan',
     hapus_hewan: 'Hapus hewan',
     hapus_warga: 'Hapus penerima',
     hapus_semua_penerima: 'Hapus semua penerima',
     impor_penerima: 'Impor penerima',
-    mulai_periode: 'Mulai periode baru'
+    mulai_periode: 'Mulai periode baru',
+    ubah_periode: 'Ubah periode'
   };
 
   function ringkas(a) {
@@ -401,6 +430,7 @@
     if (a.aksi === 'hapus_hewan' && l.jenis) return 'Hewan #' + (a.data_id || '') + ' (' + l.jenis + ')';
     if (a.aksi === 'tambah_hewan' && b.jenis) return 'Hewan #' + (a.data_id || '') + ' (' + b.jenis + ')';
     if (a.aksi === 'mulai_periode' && b.tahun) return 'Periode ' + b.tahun + (b.hijriah ? ' (' + b.hijriah + ')' : '');
+    if (a.aksi === 'ubah_periode' && b.tahun) return (l.tahun || '') + ' \u2192 ' + b.tahun + (b.hijriah ? ' (' + b.hijriah + ')' : '');
     if (a.aksi === 'impor_penerima') return (b.baru || 0) + ' baru, ' + (b.diperbarui || 0) + ' diperbarui' + (b.mode === 'replace' ? ' (ganti seluruh daftar)' : '');
     if (a.aksi === 'hapus_semua_penerima') return (b.distribusi_terhapus || 0) + ' data penerima';
     return '';
@@ -410,7 +440,7 @@
     var box = document.getElementById('audit-list');
     if (!box) return;
     try {
-      var j = await getJson('/admin/api/audit-log?limit=50');
+      var j = await getJson('/admin/api/audit-log?limit=' + AUDIT_LIMIT + (AUDIT_ID ? '&periode=' + encodeURIComponent(AUDIT_ID) : ''));
       var rows = (j && j.data) || [];
       if (!rows.length) {
         box.innerHTML = '<div class="empty-state" style="padding:20px;">Belum ada perubahan tercatat.</div>';
@@ -427,73 +457,180 @@
             (detail ? ' \u00B7 ' + esc(detail) : '') + '</div>' +
           (a.alasan ? '<div style="font-size:11px;color:var(--gold2);margin-top:2px;">Alasan: ' + esc(a.alasan) + '</div>' : '') +
           '</div>';
-      }).join('');
+      }).join('') +
+        (j.has_more
+          ? '<div style="padding:12px;text-align:center;"><button onclick="rekapAuditMore()" style="padding:6px 14px;font-size:12px;font-weight:700;border:1px solid var(--border2);background:var(--bg3);color:var(--text2);border-radius:8px;cursor:pointer;">Muat lebih banyak (' + (j.total - rows.length) + ' lagi)</button></div>'
+          : '');
     } catch (e) {
       box.innerHTML = '<div class="empty-state" style="padding:20px;">Gagal memuat riwayat.</div>';
     }
   }
+
+  window.rekapAuditMore = function () { AUDIT_LIMIT += 20; muatAudit(); };
 
   setInterval(function () {
     var pg = document.getElementById('pg-rekap');
     if (pg && pg.classList.contains('active')) muatAudit();
   }, 10000);
 
-  // ─── 4) Aksi di halaman rekap ───
+  // aksi halaman rekap
   window.rekapPilihPeriode = function (tahun) {
     REKAP_SEL = tahun;
+    AUDIT_LIMIT = 20;
     renderRekap();
   };
 
-  window.mulaiPeriodeBaru = async function () {
-    var tahun = prompt('Tahun periode baru (contoh: 2027):');
-    if (!tahun) return;
-    tahun = tahun.trim();
-    if (!/^\d{4}$/.test(tahun)) { notify('Tahun harus 4 angka, contoh 2027', 'error'); return; }
-    var hijriah = prompt('Tahun Hijriah (boleh dikosongkan, contoh: 1448 H):') || '';
-    var alasan = mintaAlasan('Mulai periode ' + tahun);
-    if (!alasan) return;
-
-    var ok = confirm(
-      'Mulai periode ' + tahun + '?\n\n' +
-      '\u2022 Data periode sekarang menjadi ARSIP (hanya dilihat)\n' +
-      '\u2022 Status proses (tracking) dan stok daging di-reset ke awal\n' +
-      '\u2022 Halaman kerja kosong, siap diisi data ' + tahun + '\n\n' +
-      'Lanjutkan?'
-    );
-    if (!ok) return;
-
-    try {
-      var res = await _fetch('/admin/api/periode/mulai', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-          'X-CSRF-TOKEN': CSRF(),
-          'X-Alasan': encodeURIComponent(alasan)
-        },
-        body: JSON.stringify({ tahun: tahun, hijriah: hijriah.trim() || null })
+  function bersihkanCacheBrowser() {
+    // hapus salinan daftar penerima di browser
+    ['STORAGE_PENERIMA', 'STORAGE_CONFIRMED_WARGA', 'STORAGE_WARGA_LOGIN', 'STORAGE_PENERIMA_ID',
+     'STORAGE_DIST_CLAIMED', 'STORAGE_DIST_DOWNLOADED', 'STORAGE_DIST_METHOD', 'STORAGE_DIST_TIME']
+      .forEach(function (nama) {
+        try {
+          var kunci = (new Function('return typeof ' + nama + ' !== "undefined" ? ' + nama + ' : null'))();
+          if (kunci) localStorage.removeItem(kunci);
+        } catch (e) { /* dilewati */ }
       });
-      var j = await res.json().catch(function () { return {}; });
-      if (!res.ok || !j.success) {
-        var pesan = j.message || (j.errors && Object.values(j.errors)[0][0]) || 'Gagal memulai periode baru';
-        throw new Error(pesan);
+  }
+
+  async function kirim(method, url, body, alasan, ulang) {
+    var headers = { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': CSRF() };
+    if (alasan) headers['X-Alasan'] = encodeURIComponent(alasan);
+    var res = await _fetch(url, { method: method, credentials: 'same-origin', headers: headers, body: body ? JSON.stringify(body) : undefined });
+    if (res.status === 419 && !ulang) {
+      // token kedaluwarsa: ambil token baru lalu ulang sekali
+      var h = await _fetch(location.href, { credentials: 'same-origin' }).then(function (r) { return r.text(); });
+      var m = h.match(/name="csrf-token"\s+content="([^"]+)"/);
+      if (m) {
+        var meta = document.querySelector('meta[name="csrf-token"]');
+        if (meta) meta.content = m[1];
+        return kirim(method, url, body, alasan, true);
       }
+    }
+    if (res.status === 401 || res.status === 419) {
+      KQ.alert({ title: 'Sesi habis', icon: 'warn', tone: 'red', message: 'Silakan login lagi, lalu ulangi aksinya.' })
+        .then(function () { location.href = '/login'; });
+      throw new Error('Sesi habis (kode ' + res.status + ')');
+    }
+    var j = await res.json().catch(function () { return {}; });
+    if (!res.ok || !j.success) {
+      throw new Error((j.message || (j.errors && Object.values(j.errors)[0][0]) || 'Permintaan gagal') + ' (kode ' + res.status + ')');
+    }
+    return j;
+  }
 
-      // Bersihkan salinan daftar penerima di browser supaya tidak tercampur periode lama
-      ['STORAGE_PENERIMA', 'STORAGE_CONFIRMED_WARGA', 'STORAGE_WARGA_LOGIN', 'STORAGE_PENERIMA_ID',
-       'STORAGE_DIST_CLAIMED', 'STORAGE_DIST_DOWNLOADED', 'STORAGE_DIST_METHOD', 'STORAGE_DIST_TIME']
-        .forEach(function (nama) {
-          try {
-            var kunci = (new Function('return typeof ' + nama + ' !== "undefined" ? ' + nama + ' : null'))();
-            if (kunci) localStorage.removeItem(kunci);
-          } catch (e) { /* dilewati */ }
-        });
+  function gagal(e) {
+    if (/^Sesi habis/.test(String(e && e.message))) return;
+    KQ.alert({ title: 'Aksi gagal', icon: 'warn', tone: 'red', message: String(e && e.message || e) });
+  }
 
+  var FIELD_ALASAN = { name: 'alasan', label: 'Alasan (tercatat di riwayat)', required: true, placeholder: 'Contoh: awal pelaksanaan tahun ini', maxlength: 150 };
+
+  window.mulaiPeriodeBaru = async function () {
+    var v = await KQ.open({
+      icon: 'plus', title: 'Mulai periode baru',
+      message: 'Periode sekarang menjadi arsip (hanya dilihat).\nTracking dan stok direset ke awal.\nHalaman kerja kosong, siap diisi.',
+      fields: [
+        { name: 'tahun', label: 'Tahun', type: 'number', required: true, placeholder: 'Contoh: 2027', pattern: '^\\d{4}$', error: 'Isi 4 angka, contoh 2027' },
+        { name: 'hijriah', label: 'Tahun Hijriah (opsional)', placeholder: 'Contoh: 1448 H', maxlength: 20 },
+        FIELD_ALASAN
+      ],
+      okText: 'Mulai periode'
+    });
+    if (!v) return;
+    try {
+      var j = await kirim('POST', '/admin/api/periode/mulai', { tahun: v.tahun, hijriah: v.hijriah || null }, v.alasan);
+      bersihkanCacheBrowser();
       notify(j.message, 'success');
       setTimeout(function () { location.reload(); }, 900);
     } catch (e) {
-      notify(e.message || 'Gagal memulai periode baru', 'error');
+      gagal(e);
+    }
+  };
+
+  window.rekapEditPeriode = async function () {
+    var sel = REKAP_DATA.filter(function (p) { return p.tahun === REKAP_SEL; })[0];
+    if (!sel) return;
+    var v = await KQ.open({
+      icon: 'edit', title: 'Edit periode', message: 'Ubah label tahun atau Hijriah.',
+      fields: [
+        { name: 'tahun', label: 'Tahun', type: 'number', required: true, value: sel.tahun, pattern: '^\\d{4}$', error: 'Isi 4 angka' },
+        { name: 'hijriah', label: 'Tahun Hijriah', value: sel.hijriah || '', maxlength: 20 },
+        FIELD_ALASAN
+      ],
+      okText: 'Simpan'
+    });
+    if (!v) return;
+    try {
+      var j = await kirim('PUT', '/admin/api/periode/' + sel.id, { tahun: v.tahun, hijriah: v.hijriah || null }, v.alasan);
+      REKAP_SEL = String(j.data && j.data.tahun || v.tahun);
+      notify(j.message, 'success');
+      renderRekap();
+    } catch (e) {
+      gagal(e);
+    }
+  };
+
+  window.rekapHapusPeriode = async function () {
+    var sel = REKAP_DATA.filter(function (p) { return p.tahun === REKAP_SEL; })[0];
+    if (!sel) return;
+    var v = await KQ.open({
+      icon: 'trash', danger: true,
+      title: (sel.aktif ? 'Batalkan periode ' : 'Hapus periode ') + sel.tahun + '?',
+      message: 'Hewan, mudhohi, distribusi, dan riwayat periode ini dihapus permanen.' +
+        (sel.aktif ? '\nPeriode sebelumnya akan aktif kembali. Stok dan status proses tidak ikut dipulihkan.' : ''),
+      fields: [{ name: 'konfirmasi', label: 'Ketik ' + sel.tahun + ' untuk konfirmasi', phrase: String(sel.tahun), placeholder: String(sel.tahun) }],
+      okText: 'Hapus'
+    });
+    if (!v) return;
+    try {
+      var j = await kirim('DELETE', '/admin/api/periode/' + sel.id, { konfirmasi: v.konfirmasi });
+      bersihkanCacheBrowser();
+      notify(j.message, 'success');
+      setTimeout(function () { location.reload(); }, 900);
+    } catch (e) {
+      gagal(e);
+    }
+  };
+
+  // simpan pengaturan: tampilkan alasan gagal dari server
+  window.saveSettings = async function () {
+    var tgl = document.getElementById('setting-tanggal-kurban');
+    var lok = document.getElementById('setting-lokasi-pengambilan');
+    var btn = document.querySelector('#pg-settings .btn-gold');
+    if (btn) btn.textContent = 'Menyimpan...';
+    try {
+      var j = await kirim('POST', '/admin/api/settings', {
+        tanggal_kurban: tgl && tgl.value ? tgl.value : null,
+        lokasi_pengambilan: lok && lok.value ? lok.value.trim() : ''
+      });
+      notify(j.message, 'success');
+      var el = document.getElementById('dash-tgl-kurban');
+      if (el) el.textContent = tgl && tgl.value && window.formatDateIndo ? formatDateIndo(tgl.value) : 'Belum Diatur';
+    } catch (e) {
+      gagal(e);
+    } finally {
+      if (btn) btn.textContent = 'Simpan Pengaturan';
+    }
+  };
+
+  window.rekapResetUji = async function () {
+    var v = await KQ.open({
+      icon: 'flask', danger: true, title: 'Reset semua data uji coba?',
+      message: 'Semua periode, hewan, mudhohi, distribusi, riwayat perubahan, dan riwayat stok dihapus. Mulai lagi dari satu periode kosong.',
+      fields: [
+        { name: 'konfirmasi', label: 'Ketik RESET untuk konfirmasi', phrase: 'RESET', placeholder: 'RESET' },
+        { name: 'hapus_penerima', type: 'checkbox', label: 'Ikut hapus data penerima (warga)' }
+      ],
+      okText: 'Reset semua'
+    });
+    if (!v) return;
+    try {
+      var j = await kirim('POST', '/admin/api/periode/reset-uji', { konfirmasi: v.konfirmasi, hapus_penerima: !!v.hapus_penerima });
+      bersihkanCacheBrowser();
+      notify(j.message, 'success');
+      setTimeout(function () { location.reload(); }, 900);
+    } catch (e) {
+      gagal(e);
     }
   };
 
@@ -520,7 +657,31 @@
     notify('Rekap semua periode diunduh', 'success');
   };
 
-  // Menggantikan fungsi lama dari admin.js
+
+  // cek perubahan tiap 5 dtk (dilewati saat kursor di titik)
+  setInterval(async function () {
+    var pg = document.getElementById('pg-rekap');
+    if (!pg || !pg.classList.contains('active') || document.hidden) return;
+    var el = document.getElementById('rekap-content');
+    if (el && el.querySelector('.trend-point:hover')) return;
+    try {
+      var j = await getJson('/admin/api/rekap-tahunan');
+      var sig = JSON.stringify((j && j.data) || []);
+      if (sig !== lastSig) renderRekap();
+    } catch (e) { /* abaikan, coba lagi di siklus berikut */ }
+  }, 5000);
+
+  // segarkan langsung setelah admin menyimpan/menghapus
+  var _refreshTimer = null;
+  window.refreshRekapTren = function () {
+    clearTimeout(_refreshTimer);
+    _refreshTimer = setTimeout(function () {
+      var pg = document.getElementById('pg-rekap');
+      if (pg && pg.classList.contains('active')) renderRekap();
+    }, 600);
+  };
+
+  // gantikan fungsi lama di admin.js
   window.renderRekap = renderRekap;
   window.showTambahDataTahunan = function () {
     notify('Rekap tahunan sekarang otomatis dari database, tidak perlu input manual.', 'info');

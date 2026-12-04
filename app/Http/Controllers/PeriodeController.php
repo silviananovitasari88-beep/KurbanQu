@@ -10,13 +10,10 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 
-/**
- * Semua hal yang bergantung pada PERIODE (tahun kurban):
- * hewan, mudhohi, penerima, distribusi, rekap tahunan, mulai periode baru, dan riwayat perubahan.
- */
+// Hewan, mudhohi, penerima, distribusi, rekap, dan riwayat per periode
 class PeriodeController extends Controller
 {
-    // ───────────────────────── helper ─────────────────────────
+    // helper
 
     private function periodeAktifId(): ?int
     {
@@ -48,6 +45,58 @@ class PeriodeController extends Controller
         ], 403);
     }
 
+    // fitur uji coba hanya di luar production
+    private function modeUji(): bool
+    {
+        return !app()->environment('production');
+    }
+
+    private function tolakProduction(): JsonResponse
+    {
+        return response()->json([
+            'success' => false,
+            'message' => 'Fitur ini dinonaktifkan di mode production. Arsip periode hanya bisa dilihat.',
+        ], 403);
+    }
+
+    // lepas trigger hapus di audit_log sebentar (mode uji), lalu pasang lagi
+    private function tanpaTriggerAudit(callable $fn)
+    {
+        $defs = [];
+        foreach (DB::select("SHOW TRIGGERS WHERE `Table` = 'audit_log' AND `Event` = 'DELETE'") as $trg) {
+            $baris = (array) DB::select('SHOW CREATE TRIGGER `' . $trg->Trigger . '`')[0];
+            $defs[] = ['nama' => $trg->Trigger, 'sql' => $baris['SQL Original Statement']];
+        }
+
+        foreach ($defs as $d) {
+            DB::unprepared('DROP TRIGGER `' . $d['nama'] . '`');
+        }
+        try {
+            return $fn();
+        } finally {
+            foreach ($defs as $d) {
+                DB::unprepared($d['sql']);
+            }
+        }
+    }
+
+    // hapus warga dan qr yang tidak dipakai periode mana pun
+    private function bersihkanYatim(): void
+    {
+        DB::table('warga')
+            ->whereNotIn('no_kk', DB::table('distribusi')->whereNotNull('warga_no_kk')->select('warga_no_kk'))
+            ->delete();
+
+        try {
+            DB::table('qr')
+                ->whereNotIn('id_qr', DB::table('distribusi')->whereNotNull('QR_id_qr')->select('QR_id_qr'))
+                ->whereNotIn('id_qr', DB::table('warga')->whereNotNull('QR_id_qr')->select('QR_id_qr'))
+                ->delete();
+        } catch (\Throwable $e) {
+            Log::warning('[KurbanQu] Bersih-bersih qr dilewati: ' . $e->getMessage());
+        }
+    }
+
     private function catat(string $aksi, ?string $tabel, $dataId, ?int $periodeId, $lama = null, $baru = null, ?string $alasan = null): void
     {
         try {
@@ -71,7 +120,7 @@ class PeriodeController extends Controller
         }
     }
 
-    /** Hapus distribusi periode aktif, lalu bersihkan warga dan qr yang tidak dipakai periode mana pun. */
+    // hapus distribusi periode aktif, lalu bersihkan yang yatim
     private function hapusDistribusiPeriodeAktif(?int $periodeId): int
     {
         $hapus = DB::table('distribusi')->where('periode_id', $periodeId)->delete();
@@ -92,7 +141,7 @@ class PeriodeController extends Controller
         return (int) $hapus;
     }
 
-    // ───────────────────────── HEWAN ─────────────────────────
+    // hewan
 
     public function getHewan(Request $request): JsonResponse
     {
@@ -167,7 +216,7 @@ class PeriodeController extends Controller
         return response()->json(['success' => true, 'message' => 'Hewan berhasil dihapus']);
     }
 
-    // ───────────────────────── MUDHOHI ─────────────────────────
+    // mudhohi
 
     public function getMudhohi(Request $request): JsonResponse
     {
@@ -183,7 +232,7 @@ class PeriodeController extends Controller
         return response()->json(['success' => true, 'data' => $mudhohi]);
     }
 
-    // ───────────────────────── DISTRIBUSI & PENERIMA ─────────────────────────
+    // distribusi & penerima
 
     public function distribusiSnapshot(Request $request): JsonResponse
     {
@@ -192,8 +241,9 @@ class PeriodeController extends Controller
         $rows = DB::table('distribusi as d')
             ->where('d.periode_id', $periodeId)
             ->leftJoin('warga as w', 'w.no_kk', '=', 'd.warga_no_kk')
-            ->leftJoin('qr as q', 'q.id_qr', '=', 'd.QR_id_qr')
+            ->leftJoin('qr as q', 'q.id_qr', '=', 'w.QR_id_qr')
             ->select([
+                'q.no_antrian',
                 'd.id_stok',
                 'd.warga_no_kk',
                 'd.QR_id_qr',
@@ -222,11 +272,13 @@ class PeriodeController extends Controller
                 'qr_id_qr'        => $row->QR_id_qr,
                 'nama_kk'         => $row->nama_kk,
                 'id_penerima'     => $row->id_penerima,
-                'dowload_qr'      => $row->dowload_qr,
+                'dowload_qr'      => $row->no_antrian ? 'sudah_login' : $row->dowload_qr,
                 'st_pengambilan'  => $row->st_pengambilan,
                 'mtd_pengambilan' => $row->mtd_pengambilan,
-                'login'           => $row->login,
-                'status_login'    => $row->status_login,
+                // punya QR (sudah login) = sudah login, apa pun isi kolom distribusi
+                'login'           => $row->no_antrian ? 'sudah_login' : $row->login,
+                'status_login'    => $row->no_antrian ? 'Sudah Login' : $row->status_login,
+                'no_antrian'      => $row->no_antrian,
                 'updated_at'      => null,
                 'jam_pengambilan' => $row->jam_pengambilan,
             ];
@@ -496,7 +548,7 @@ class PeriodeController extends Controller
         }
     }
 
-    // ───────────────────────── REKAP & PERIODE ─────────────────────────
+    // rekap & periode
 
     public function rekapTahunan(): JsonResponse
     {
@@ -535,7 +587,7 @@ class PeriodeController extends Controller
             ];
         })->values();
 
-        return response()->json(['success' => true, 'data' => $data]);
+        return response()->json(['success' => true, 'data' => $data, 'mode_uji' => $this->modeUji()]);
     }
 
     public function mulaiPeriodeBaru(Request $request): JsonResponse
@@ -629,14 +681,20 @@ class PeriodeController extends Controller
         ]);
     }
 
-    // ───────────────────────── RIWAYAT PERUBAHAN ─────────────────────────
+    // riwayat perubahan
 
     public function daftarAudit(Request $request): JsonResponse
     {
-        $limit = max(1, min(200, (int) $request->query('limit', 50)));
+        $limit     = max(1, min(200, (int) $request->query('limit', 20)));
+        $periodeId = $request->query('periode');
 
-        $rows = DB::table('audit_log')
-            ->orderByDesc('id')
+        $q = DB::table('audit_log');
+        if ($periodeId !== null && $periodeId !== '') {
+            $q->where('periode_id', (int) $periodeId);
+        }
+        $total = (clone $q)->count();
+
+        $rows = $q->orderByDesc('id')
             ->limit($limit)
             ->get()
             ->map(function ($r) {
@@ -645,6 +703,169 @@ class PeriodeController extends Controller
                 return $r;
             });
 
-        return response()->json(['success' => true, 'data' => $rows]);
+        return response()->json([
+            'success'  => true,
+            'data'     => $rows,
+            'total'    => $total,
+            'has_more' => $total > $rows->count(),
+        ]);
     }
+
+    // uji coba: ubah / hapus periode, reset
+
+    // PUT /admin/api/periode/{id}: ubah tahun / hijriah
+    public function ubahPeriode(Request $request, int $id): JsonResponse
+    {
+        $alasan = $this->alasan($request);
+        if ($tolak = $this->tolakTanpaAlasan($alasan)) {
+            return $tolak;
+        }
+
+        $p = PeriodeKurban::find($id);
+        if (!$p) {
+            return response()->json(['success' => false, 'message' => 'Periode tidak ditemukan.'], 404);
+        }
+
+        $data = $request->validate([
+            'tahun'   => ['required', 'integer', 'min:2000', 'max:2200', 'unique:periode_kurban,tahun,' . $id],
+            'hijriah' => ['nullable', 'string', 'max:20'],
+        ]);
+
+        $lama = ['tahun' => $p->tahun, 'hijriah' => $p->hijriah];
+        $p->update(['tahun' => $data['tahun'], 'hijriah' => $data['hijriah'] ?? null]);
+
+        $this->catat('ubah_periode', 'periode_kurban', $id, $id, $lama,
+            ['tahun' => $data['tahun'], 'hijriah' => $data['hijriah'] ?? null], $alasan);
+
+        return response()->json(['success' => true, 'message' => 'Periode diperbarui.', 'data' => ['id' => $id, 'tahun' => (string) $data['tahun']]]);
+    }
+
+    // DELETE /admin/api/periode/{id}: hanya mode uji. Periode aktif dihapus -> periode sebelumnya aktif lagi
+    public function hapusPeriode(Request $request, int $id): JsonResponse
+    {
+        if (!$this->modeUji()) {
+            return $this->tolakProduction();
+        }
+
+        $p = PeriodeKurban::find($id);
+        if (!$p) {
+            return response()->json(['success' => false, 'message' => 'Periode tidak ditemukan.'], 404);
+        }
+        if ((string) $request->input('konfirmasi') !== (string) $p->tahun) {
+            return response()->json(['success' => false, 'message' => 'Ketik tahun periode untuk konfirmasi.'], 422);
+        }
+
+        $tahun = $p->tahun;
+        $adalahAktif = (bool) $p->is_aktif;
+        $kembali = null;
+
+        $this->tanpaTriggerAudit(fn () => DB::transaction(function () use ($id, $p, $adalahAktif, &$kembali) {
+            $hewanIds = DB::table('hewan')->where('periode_id', $id)->pluck('id_hewan');
+            if ($hewanIds->isNotEmpty()) {
+                DB::table('mudhohi')->whereIn('hewan_id_hewan', $hewanIds)->delete();
+            }
+            DB::table('hewan')->where('periode_id', $id)->delete();
+            DB::table('distribusi')->where('periode_id', $id)->delete();
+            DB::table('audit_log')->where('periode_id', $id)->delete();
+            $p->delete();
+
+            $this->bersihkanYatim();
+
+            if ($adalahAktif) {
+                $prev = PeriodeKurban::orderByDesc('tahun')->first();
+                if ($prev) {
+                    $prev->update(['is_aktif' => true]);
+                    $kembali = $prev->tahun;
+                }
+            }
+        }));
+
+        $pesan = 'Periode ' . $tahun . ' dihapus.';
+        if ($adalahAktif) {
+            $pesan .= $kembali
+                ? ' Periode ' . $kembali . ' aktif kembali. Stok dan status proses tidak ikut dipulihkan.'
+                : ' Belum ada periode aktif, silakan mulai periode baru.';
+        }
+
+        return response()->json(['success' => true, 'message' => $pesan]);
+    }
+
+    // POST /admin/api/periode/reset-uji
+    public function resetUji(Request $request): JsonResponse
+    {
+        if (!$this->modeUji()) {
+            return $this->tolakProduction();
+        }
+        if ($request->input('konfirmasi') !== 'RESET') {
+            return response()->json(['success' => false, 'message' => 'Ketik RESET untuk mengonfirmasi.'], 422);
+        }
+
+        $hapusPenerima = $request->boolean('hapus_penerima');
+
+        $this->tanpaTriggerAudit(function () use ($hapusPenerima) {
+            Schema::disableForeignKeyConstraints();
+            try {
+                DB::transaction(function () use ($hapusPenerima) {
+                    foreach (['mudhohi', 'hewan', 'distribusi', 'audit_log', 'periode_kurban'] as $tabel) {
+                        if (Schema::hasTable($tabel)) {
+                            DB::table($tabel)->delete();
+                        }
+                    }
+
+                    if (Schema::hasTable('stok_log')) {
+                        DB::table('stok_log')->delete();
+                    }
+                    if (Schema::hasTable('stok_kurban')) {
+                        DB::table('stok_kurban')->where('id', 1)->update([
+                            'stok_tersedia' => 0, 'total_masuk' => 0, 'total_keluar' => 0, 'updated_at' => now(),
+                        ]);
+                    }
+                    if (Schema::hasTable('tracking_steps')) {
+                        try {
+                            DB::table('tracking_steps')->update(['status' => 'pending', 'time' => null]);
+                        } catch (\Throwable $e) {
+                            DB::table('tracking_steps')->update(['status' => 'pending']);
+                        }
+                    }
+
+                    if ($hapusPenerima) {
+                        DB::table('warga')->delete();
+                        if (Schema::hasTable('qr')) {
+                            DB::table('qr')->delete();
+                        }
+                    } else {
+                        DB::table('warga')->update(['QR_id_qr' => null]);
+                        if (Schema::hasTable('qr')) {
+                            DB::table('qr')->delete();
+                        }
+                    }
+                });
+            } finally {
+                Schema::enableForeignKeyConstraints();
+            }
+        });
+
+        // periode baru yang kosong; warga yang dipertahankan didaftarkan lagi
+        $baru = PeriodeKurban::create(['tahun' => (int) date('Y'), 'hijriah' => null, 'is_aktif' => true]);
+
+        if (!$hapusPenerima) {
+            foreach (DB::table('warga')->pluck('no_kk') as $kk) {
+                DB::table('distribusi')->insert([
+                    'warga_no_kk'     => $kk,
+                    'st_pengambilan'  => 'pending',
+                    'mtd_pengambilan' => null,
+                    'login'           => 'belum_login',
+                    'dowload_qr'      => null,
+                    'QR_id_qr'        => null,
+                    'periode_id'      => $baru->id,
+                ]);
+            }
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Semua data uji coba dihapus. Periode ' . $baru->tahun . ' siap dipakai.',
+        ]);
+    }
+
 }

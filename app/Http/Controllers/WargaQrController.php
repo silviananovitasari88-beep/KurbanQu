@@ -50,6 +50,7 @@ if ($warga) {
             'login'          => 'sudah_login',
             'dowload_qr'     => 'sudah_login',
             'status_login'   => 'Sudah Login',
+            'periode_id'     => DB::table('periode_kurban')->where('is_aktif', true)->value('id'),
         ]);
     }
 }
@@ -461,6 +462,7 @@ SVG;
             'st_pengambilan' => 'pending',
             'login'          => 'sudah_login',
             'dowload_qr'     => 'sudah_login',
+            'periode_id'     => DB::table('periode_kurban')->where('is_aktif', true)->value('id'),
         ]);
     }
 

@@ -14,11 +14,12 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->alias([
-            'auth.admin' => \App\Http\Middleware\AdminAuthMiddleware::class,
+            'auth.admin'  => \App\Http\Middleware\AdminAuthMiddleware::class,
+            'role'        => \App\Http\Middleware\RoleMiddleware::class,
+            'aktif'       => \App\Http\Middleware\EnsureActive::class,
+            'warga.sesi'  => \App\Http\Middleware\WargaSesi::class,
         ]);
         $middleware->redirectGuestsTo('/login');
-
-        
     })
     ->withSchedule(function (Schedule $schedule) {
         // Send WhatsApp payment reminders daily at 08:00

@@ -2,556 +2,301 @@
 
 namespace App\Http\Controllers;
 
-use Illuminate\Http\Request;
+use App\Models\User;
+use App\Services\Audit;
+use App\Services\TwoFactor;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Mail;
-use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
-use App\Models\User;
-use App\Mail\AdminInviteMail;
-use App\Mail\AdminOtpMail;
 
 class InviteController extends Controller
 {
     const MAX_ADMIN = 5;
 
-    /**
-     * Super Admin mengirim undangan ke calon admin.
-     */
-    public function sendInvite(Request $request): JsonResponse
+    private const SESI_DETIK = 1800; // jeda isi form -> kode
+    private const BATAS = 5;
+    private const DETIK = 900;
+
+    public function __construct(private TwoFactor $tf)
     {
-        $request->validate([
-            'email' => 'required|email|max:255',
-        ]);
+    }
 
-        $email = strtolower(trim($request->email));
+    // ---------- Superadmin ----------
 
-        // Cek apakah email sudah terdaftar sebagai admin
-        if (User::where('email', $email)->exists()) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Email ' . $email . ' sudah terdaftar sebagai akun Admin aktif.',
-            ], 422);
+    public function buatUndangan(): JsonResponse
+    {
+        if (self::kuotaPenuh()) {
+            return response()->json(['message' => $this->pesanKuota()], 422);
         }
-
-        // Cek limit maksimal 5 admin aktif (tidak menghitung super_admin)
-        $adminCount = User::where('role', 'admin')->count();
-        if ($adminCount >= self::MAX_ADMIN) {
-            return response()->json([
-                'success' => false,
-                'message' => '⚠️ Batas maksimal ' . self::MAX_ADMIN . ' Admin aktif telah tercapai (' . $adminCount . '/' . self::MAX_ADMIN . '). Silakan cabut akses salah satu admin terlebih dahulu untuk menambah admin baru.',
-            ], 422);
-        }
-
-        // Hapus undangan aktif sebelumnya untuk email yang sama agar tidak menumpuk
-        DB::table('admin_invitations')
-            ->where('email', $email)
-            ->whereNull('used_at')
-            ->delete();
 
         $token = Str::random(48);
-        $expiresAt = now()->addHours(24);
+        $kedaluwarsa = now()->addHours(24);
 
-        DB::table('admin_invitations')->insert([
-            'email'      => $email,
+        $id = DB::table('admin_invitations')->insertGetId([
             'token'      => $token,
             'invited_by' => auth()->id(),
-            'expires_at' => $expiresAt,
+            'expires_at' => $kedaluwarsa,
             'created_at' => now(),
             'updated_at' => now(),
         ]);
 
-        $inviteUrl = url('/invite/register/' . $token);
-        $emailSent = false;
-        $mailError = null;
-
-        try {
-            Mail::to($email)->send(new AdminInviteMail(
-                inviteUrl: $inviteUrl,
-                email:     $email,
-                expiresAt: $expiresAt->format('d M Y, H:i') . ' WIB'
-            ));
-            $emailSent = true;
-        } catch (\Throwable $e) {
-            Log::warning('Gagal kirim email undangan: ' . $e->getMessage());
-            $mailError = $e->getMessage();
-        }
+        Audit::catat('undangan_dibuat', null, (string) $id);
 
         return response()->json([
-            'success'    => true,
-            'message'    => $emailSent
-                ? "Tautan undangan berhasil dibuat dan dikirim ke {$email}."
-                : "Tautan undangan berhasil dibuat! Silakan bagikan tautan kepada calon admin.",
-            'invite_url' => $inviteUrl,
-            'email'      => $email,
-            'expires_at' => $expiresAt->format('d M Y, H:i') . ' WIB',
-            'email_sent' => $emailSent,
-            'mail_note'  => $mailError,
+            'id'         => $id,
+            'invite_url' => url('/invite/register/' . $token),
+            'expires_at' => $kedaluwarsa->toIso8601String(),
         ]);
     }
 
-    /**
-     * Halaman registrasi via tautan undangan khusus (Passwordless).
-     */
+    public function daftar(): JsonResponse
+    {
+        $admin = User::where('role', 'admin')->orderBy('id')->get()->map(fn (User $u) => [
+            'id'         => $u->id,
+            'username'   => $u->username,
+            'is_active'  => (bool) $u->is_active,
+            'two_factor' => $u->two_factor_confirmed_at !== null,
+            'created_at' => optional($u->created_at)->toIso8601String(),
+        ]);
+
+        $undangan = DB::table('admin_invitations')
+            ->whereNull('used_at')
+            ->where('expires_at', '>', now())
+            ->orderByDesc('id')
+            ->limit(30)
+            ->get()
+            ->map(fn ($i) => [
+                'id'         => $i->id,
+                'invite_url' => url('/invite/register/' . $i->token),
+                'expires_at' => \Illuminate\Support\Carbon::parse($i->expires_at)->toIso8601String(),
+            ]);
+
+        return response()->json([
+            'max_admin'   => self::MAX_ADMIN,
+            'admin_aktif' => $admin->where('is_active', true)->count(),
+            'admins'      => $admin->values(),
+            'undangan'    => $undangan,
+        ]);
+    }
+
+    public function batalkanUndangan(int $id): JsonResponse
+    {
+        $hapus = DB::table('admin_invitations')->where('id', $id)->whereNull('used_at')->delete();
+
+        if (!$hapus) {
+            return response()->json(['message' => 'Undangan tidak ditemukan atau sudah dipakai.'], 422);
+        }
+
+        Audit::catat('undangan_dibatalkan', null, (string) $id);
+
+        return response()->json(['message' => 'Undangan dibatalkan.']);
+    }
+
+    // ---------- Calon admin (lewat tautan) ----------
+
     public function showRegister(string $token)
     {
         if (Auth::check()) {
-            $user = Auth::user();
-            return redirect()->route($user->role === 'super_admin' ? 'super-admin.dashboard' : 'admin.dashboard');
+            return redirect()->route('admin.dashboard');
         }
 
-        $invitation = DB::table('admin_invitations')
-            ->where('token', $token)
-            ->first();
+        $inv = DB::table('admin_invitations')->where('token', $token)->first();
 
-        if (!$invitation) {
-            return view('auth.invite-invalid', [
-                'title'   => 'Tautan Tidak Ditemukan',
-                'message' => 'Tautan undangan tidak valid atau belum pernah dibuat oleh Super Admin.',
-            ]);
+        if (!$inv) {
+            return $this->tidakValid('Tautan tidak ditemukan', 'Tautan undangan ini tidak valid. Minta tautan baru ke superadmin.');
         }
-
-        if ($invitation->used_at !== null) {
-            // Cek apakah user untuk email ini sudah ada, jika ada dan admin sedang tidak login, beri opsi login via OTP
-            $existingUser = User::where('email', $invitation->email)->first();
-            return view('auth.invite-invalid', [
-                'title'   => 'Tautan Sudah Digunakan',
-                'message' => 'Akun Admin untuk email ' . $invitation->email . ' sudah berhasil didaftarkan.',
-                'canLogin'=> true,
-                'email'   => $invitation->email,
-            ]);
+        if ($inv->used_at !== null) {
+            return $this->tidakValid('Tautan sudah dipakai', 'Tautan ini sudah dipakai untuk mendaftar. Silakan masuk dengan akun Anda.', true);
         }
-
-        if (now()->greaterThan($invitation->expires_at)) {
-            return view('auth.invite-invalid', [
-                'title'   => 'Tautan Kadaluarsa',
-                'message' => 'Masa berlaku tautan undangan ini telah habis (berlaku 24 jam). Silakan hubungi Super Admin untuk meminta tautan undangan baru.',
-            ]);
+        if (now()->greaterThan($inv->expires_at)) {
+            return $this->tidakValid('Tautan kedaluwarsa', 'Masa berlaku tautan sudah habis. Minta tautan baru ke superadmin.');
         }
-
-        // Cek kuota admin
-        $adminCount = User::where('role', 'admin')->count();
-        $isFull = $adminCount >= self::MAX_ADMIN;
+        if (self::kuotaPenuh()) {
+            return $this->tidakValid('Kuota admin penuh', $this->pesanKuota());
+        }
 
         return view('auth.invite-register', [
-            'token'      => $token,
-            'email'      => $invitation->email,
-            'expiresAt'  => date('d M Y, H:i', strtotime($invitation->expires_at)),
-            'isFull'     => $isFull,
-            'adminCount' => $adminCount,
-            'maxAdmin'   => self::MAX_ADMIN,
+            'token'     => $token,
+            'expiresAt' => \Illuminate\Support\Carbon::parse($inv->expires_at)->format('d M Y, H:i'),
         ]);
     }
 
-    /**
-     * Mengirimkan kode OTP dinamis ke email calon admin.
-     */
-    public function sendOtp(Request $request, string $token): JsonResponse
+    // Langkah 1: simpan username + hash password di session, buat secret dan QR.
+    public function start(Request $request, string $token): JsonResponse
     {
-        $invitation = DB::table('admin_invitations')
-            ->where('token', $token)
-            ->whereNull('used_at')
-            ->where('expires_at', '>', now())
-            ->first();
-
-        if (!$invitation) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Tautan undangan tidak valid atau telah kedaluwarsa.',
-            ], 422);
+        if ($gagal = $this->cekUndangan($token)) {
+            return $gagal;
         }
 
-        // Batasi 5 admin
-        $adminCount = User::where('role', 'admin')->count();
-        if ($adminCount >= self::MAX_ADMIN) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Kuota maksimal 5 Admin telah penuh. Pendaftaran ditangguhkan.',
-            ], 422);
-        }
-
-        // Hapus OTP lama yang belum terpakai untuk token ini
-        DB::table('admin_otps')
-            ->where('invitation_token', $token)
-            ->where('used', false)
-            ->delete();
-
-        // Buat 6 digit kode OTP dinamis
-        $otpCode = str_pad((string) random_int(100000, 999999), 6, '0', STR_PAD_LEFT);
-        $expiresAt = now()->addMinutes(10);
-
-        DB::table('admin_otps')->insert([
-            'email'            => $invitation->email,
-            'otp_code'         => $otpCode,
-            'invitation_token' => $token,
-            'expires_at'       => $expiresAt,
-            'used'             => false,
-            'created_at'       => now(),
-            'updated_at'       => now(),
+        $v = Validator::make($request->all(), [
+            'username' => ['required', 'string', 'min:3', 'max:30', 'regex:/^[A-Za-z0-9_.-]+$/', 'unique:users,username'],
+            'password' => ['required', 'string', 'min:8', 'max:100', 'confirmed'],
+        ], [
+            'username.required' => 'Username wajib diisi.',
+            'username.min'      => 'Username minimal 3 karakter.',
+            'username.max'      => 'Username maksimal 30 karakter.',
+            'username.regex'    => 'Username hanya boleh huruf, angka, titik, garis bawah, dan strip.',
+            'username.unique'   => 'Username sudah dipakai. Pilih yang lain.',
+            'password.required' => 'Password wajib diisi.',
+            'password.min'      => 'Password minimal 8 karakter.',
+            'password.confirmed' => 'Konfirmasi password tidak cocok.',
         ]);
 
-        $emailSent = false;
-        try {
-            Mail::to($invitation->email)->send(new AdminOtpMail(
-                otpCode:   $otpCode,
-                email:     $invitation->email,
-                expiresAt: $expiresAt->format('H:i') . ' WIB'
-            ));
-            $emailSent = true;
-        } catch (\Throwable $e) {
-            Log::warning('Gagal kirim email OTP: ' . $e->getMessage());
+        if ($v->fails()) {
+            return response()->json(['message' => $v->errors()->first()], 422);
         }
+
+        $secret = $this->tf->generateSecret();
+
+        $request->session()->put('invite_reg', [
+            'token'    => $token,
+            'username' => $request->input('username'),
+            'password' => Hash::make($request->input('password')), // yang disimpan hash-nya
+            'secret'   => $secret,
+            'at'       => now()->timestamp,
+        ]);
 
         return response()->json([
-            'success'    => true,
-            'message'    => "Kode OTP telah dikirim ke {$invitation->email}. Berlaku 10 menit.",
-            'email'      => $invitation->email,
-            'email_sent' => $emailSent,
-            // Sediakan OTP di layar jika server lokal masih menggunakan driver log
-            'otp_preview'=> (config('mail.default') === 'log' || !$emailSent) ? $otpCode : null,
+            'qr_svg' => $this->tf->qrSvg($request->input('username'), $secret),
+            'secret' => $secret,
         ]);
     }
 
-    /**
-     * Memverifikasi kode OTP dan langsung masuk ke dashboard tanpa username & password!
-     */
-    public function verifyAndRegister(Request $request, string $token): JsonResponse
+    // Langkah 2: kode benar -> baru akun dibuat (satu transaksi), 8 kode cadangan, langsung masuk.
+    public function confirm(Request $request, string $token): JsonResponse
     {
-        $request->validate([
-            'otp_code' => 'required|string|size:6',
-        ], [
-            'otp_code.required' => 'Kode OTP wajib dimasukkan.',
-            'otp_code.size'     => 'Kode OTP harus 6 digit angka.',
-        ]);
+        $code = $request->validate(['code' => 'required|string|max:20'])['code'];
 
-        $invitation = DB::table('admin_invitations')
-            ->where('token', $token)
-            ->whereNull('used_at')
-            ->where('expires_at', '>', now())
-            ->first();
-
-        if (!$invitation) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Tautan undangan tidak valid atau sudah kedaluwarsa.',
-            ], 422);
+        if ($gagal = $this->cekUndangan($token)) {
+            return $gagal;
         }
 
-        // Cek kuota maksimal 5 admin
-        $adminCount = User::where('role', 'admin')->count();
-        if ($adminCount >= self::MAX_ADMIN) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Kuota maksimal ' . self::MAX_ADMIN . ' Admin telah tercapai. Hubungi Super Admin.',
-            ], 422);
+        $reg = $request->session()->get('invite_reg');
+        if (!$reg || $reg['token'] !== $token || now()->timestamp - $reg['at'] > self::SESI_DETIK) {
+            $request->session()->forget('invite_reg');
+
+            return response()->json(['message' => 'Sesi pendaftaran habis. Isi data lagi dari awal.', 'restart' => true], 422);
         }
 
-        // Verifikasi OTP
-        $otp = DB::table('admin_otps')
-            ->where('invitation_token', $token)
-            ->where('otp_code', trim($request->otp_code))
-            ->where('used', false)
-            ->where('expires_at', '>', now())
-            ->first();
-
-        if (!$otp) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Kode OTP salah atau telah kedaluwarsa. Silakan minta kode OTP baru.',
-            ], 422);
+        $key = 'invite:' . $token . '|' . $request->ip();
+        if (RateLimiter::tooManyAttempts($key, self::BATAS)) {
+            return response()->json(['message' => 'Terlalu banyak percobaan. Coba lagi beberapa menit lagi.'], 429);
         }
 
-        // Otomatis buat akun Admin dari email yang diundang
-        DB::beginTransaction();
-        try {
-            $email = strtolower($invitation->email);
-            $usernameBase = explode('@', $email)[0];
-            $usernameClean = preg_replace('/[^a-zA-Z0-9_]/', '', $usernameBase);
-            if (empty($usernameClean)) {
-                $usernameClean = 'admin_' . random_int(100, 999);
-            }
-            $username = $usernameClean;
-            $counter = 1;
-            while (User::where('username', $username)->exists()) {
-                $username = $usernameClean . $counter++;
-            }
+        if (!$this->tf->verifySecret($reg['secret'], $code)) {
+            RateLimiter::hit($key, self::DETIK);
+            Audit::catat('2fa_gagal', $reg['username']);
 
-            $user = User::where('email', $email)->first();
-            if (!$user) {
-                $user = User::create([
-                    'name'     => ucwords(str_replace(['.', '_', '-'], ' ', $usernameBase)),
-                    'username' => $username,
-                    'email'    => $email,
-                    'password' => Hash::make(Str::random(32)), // Random password otomatis
-                    'role'     => 'admin',
-                ]);
-            } else {
-                if ($user->role !== 'super_admin') {
-                    $user->role = 'admin';
-                    $user->save();
-                }
+            return response()->json(['message' => 'Kode salah. Cek jam HP lalu coba lagi.'], 401);
+        }
+
+        $kode = $this->tf->newRecoveryCodes();
+
+        $hasil = DB::transaction(function () use ($token, $reg, $kode) {
+            $inv = DB::table('admin_invitations')
+                ->where('token', $token)
+                ->whereNull('used_at')
+                ->where('expires_at', '>', now())
+                ->lockForUpdate()
+                ->first();
+
+            if (!$inv) {
+                return ['status' => 'undangan'];
+            }
+            if (self::kuotaPenuh()) {
+                return ['status' => 'kuota'];
+            }
+            if (User::where('username', $reg['username'])->exists()) {
+                return ['status' => 'username'];
             }
 
-            // Tandai OTP dan Undangan telah digunakan
-            DB::table('admin_otps')->where('id', $otp->id)->update([
-                'used'       => true,
-                'updated_at' => now(),
-            ]);
+            $user = new User();
+            $user->forceFill([
+                'username'                  => $reg['username'],
+                'name'                      => $reg['username'],
+                'password'                  => $reg['password'],
+                'role'                      => 'admin',
+                'is_active'                 => true,
+                'two_factor_secret'         => $reg['secret'],
+                'two_factor_confirmed_at'   => now(),
+                'two_factor_recovery_codes' => $kode['hashed'],
+                'two_factor_last_ts'        => intdiv(now()->timestamp, 30),
+            ])->save();
 
-            DB::table('admin_invitations')->where('id', $invitation->id)->update([
+            DB::table('admin_invitations')->where('id', $inv->id)->update([
                 'used_at'    => now(),
                 'updated_at' => now(),
             ]);
 
-            DB::commit();
+            return ['status' => 'ok', 'user' => $user, 'inv' => $inv->id];
+        });
 
-            // 🌟 LOGIN OTOMATIS DAN LANGSUNG MASUK KE DASHBOARD!
-            Auth::login($user, true);
-            $request->session()->regenerate();
+        if ($hasil['status'] !== 'ok') {
+            $pesan = [
+                'undangan' => 'Tautan sudah dipakai atau kedaluwarsa.',
+                'kuota'    => $this->pesanKuota(),
+                'username' => 'Username sudah dipakai. Isi data lagi dengan username lain.',
+            ][$hasil['status']];
 
-            return response()->json([
-                'success'  => true,
-                'message'  => "Verifikasi berhasil! Mengarahkan Anda ke Dashboard Panitia...",
-                'redirect' => route('admin.dashboard'),
-            ]);
-        } catch (\Throwable $e) {
-            DB::rollBack();
-            Log::error('Gagal registrasi admin passwordless: ' . $e->getMessage());
-
-            return response()->json([
-                'success' => false,
-                'message' => 'Terjadi kesalahan sistem saat memproses registrasi: ' . $e->getMessage(),
-            ], 500);
-        }
-    }
-
-    /**
-     * Request OTP untuk login langsung bagi Admin yang sudah terdaftar (Passwordless Login).
-     */
-    public function requestLoginOtp(Request $request): JsonResponse
-    {
-        $request->validate([
-            'email' => 'required|email',
-        ]);
-
-        $email = strtolower(trim($request->email));
-        $user = User::where('email', $email)->whereIn('role', ['admin', 'super_admin'])->first();
-
-        if (!$user) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Email belum terdaftar sebagai Admin panitia kurban. Hubungi Super Admin untuk mendapatkan undangan.',
-            ], 404);
+            return response()->json(['message' => $pesan, 'restart' => $hasil['status'] === 'username'], $hasil['status'] === 'undangan' ? 410 : 422);
         }
 
-        // Hapus OTP lama
-        DB::table('admin_otps')->where('email', $email)->where('used', false)->delete();
+        RateLimiter::clear($key);
+        $user = $hasil['user'];
 
-        $otpCode = str_pad((string) random_int(100000, 999999), 6, '0', STR_PAD_LEFT);
-        $expiresAt = now()->addMinutes(10);
-        $loginToken = 'login_' . Str::random(32);
+        Audit::catat('undangan_dipakai', $user->username, (string) $hasil['inv']);
+        Audit::catat('2fa_aktif', $user->username, (string) $user->id);
 
-        DB::table('admin_otps')->insert([
-            'email'            => $email,
-            'otp_code'         => $otpCode,
-            'invitation_token' => $loginToken,
-            'expires_at'       => $expiresAt,
-            'used'             => false,
-            'created_at'       => now(),
-            'updated_at'       => now(),
-        ]);
-
-        $emailSent = false;
-        try {
-            Mail::to($email)->send(new AdminOtpMail(
-                otpCode:   $otpCode,
-                email:     $email,
-                expiresAt: $expiresAt->format('H:i') . ' WIB'
-            ));
-            $emailSent = true;
-        } catch (\Throwable $e) {
-            Log::warning('Gagal kirim email OTP login: ' . $e->getMessage());
-        }
+        Auth::login($user);
+        // migrate: ID session baru, token CSRF halaman tetap berlaku.
+        $request->session()->migrate(true);
+        $request->session()->forget('invite_reg');
+        Audit::catat('login_berhasil', $user->username, (string) $user->id, ['via' => 'undangan']);
 
         return response()->json([
-            'success'     => true,
-            'message'     => "Kode OTP login telah dikirim ke {$email}.",
-            'email'       => $email,
-            'login_token' => $loginToken,
-            'otp_preview' => (config('mail.default') === 'log' || !$emailSent) ? $otpCode : null,
+            'recovery_codes' => $kode['plain'],
+            'redirect'       => route('admin.dashboard', [], false),
         ]);
     }
 
-    /**
-     * Verifikasi OTP login dan masuk ke dashboard tanpa password!
-     */
-    public function verifyLoginOtp(Request $request): JsonResponse
+    // ---------- Pembantu ----------
+
+    // Admin aktif = role admin dan is_active. Superadmin tidak dihitung.
+    public static function kuotaPenuh(): bool
     {
-        $request->validate([
-            'email'       => 'required|email',
-            'login_token' => 'required|string',
-            'otp_code'    => 'required|string|size:6',
-        ]);
+        return User::where('role', 'admin')->where('is_active', true)->count() >= self::MAX_ADMIN;
+    }
 
-        $email = strtolower(trim($request->email));
-        $user = User::where('email', $email)->whereIn('role', ['admin', 'super_admin'])->first();
+    private function pesanKuota(): string
+    {
+        return 'Batas ' . self::MAX_ADMIN . ' admin aktif sudah tercapai. Nonaktifkan salah satu admin dulu.';
+    }
 
-        if (!$user) {
-            return response()->json(['success' => false, 'message' => 'Akun tidak ditemukan.'], 404);
-        }
-
-        $otp = DB::table('admin_otps')
-            ->where('email', $email)
-            ->where('invitation_token', $request->login_token)
-            ->where('otp_code', trim($request->otp_code))
-            ->where('used', false)
+    private function cekUndangan(string $token): ?JsonResponse
+    {
+        $ada = DB::table('admin_invitations')
+            ->where('token', $token)
+            ->whereNull('used_at')
             ->where('expires_at', '>', now())
-            ->first();
+            ->exists();
 
-        if (!$otp) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Kode OTP salah atau sudah kedaluwarsa. Minta OTP baru.',
-            ], 422);
+        if (!$ada) {
+            return response()->json(['message' => 'Tautan sudah dipakai atau kedaluwarsa.'], 410);
+        }
+        if (self::kuotaPenuh()) {
+            return response()->json(['message' => $this->pesanKuota()], 422);
         }
 
-        DB::table('admin_otps')->where('id', $otp->id)->update(['used' => true]);
-
-        Auth::login($user, true);
-        $request->session()->regenerate();
-
-        $redirect = ($user->role === 'super_admin')
-            ? route('super-admin.dashboard')
-            : route('admin.dashboard');
-
-        return response()->json([
-            'success'  => true,
-            'message'  => 'Login berhasil! Mengarahkan...',
-            'redirect' => $redirect,
-        ]);
+        return null;
     }
 
-    /**
-     * Daftar admin & riwayat undangan untuk Super Admin.
-     */
-    public function listInvitations(): JsonResponse
+    private function tidakValid(string $judul, string $pesan, bool $bisaMasuk = false)
     {
-        $admins = User::where('role', 'admin')
-            ->select('id', 'name', 'username', 'email', 'created_at')
-            ->orderBy('id', 'asc')
-            ->get();
-
-        $invitations = DB::table('admin_invitations as i')
-            ->leftJoin('users as u', 'u.id', '=', 'i.invited_by')
-            ->select(
-                'i.id',
-                'i.email',
-                'i.token',
-                'i.expires_at',
-                'i.used_at',
-                'i.created_at',
-                'u.username as invited_by_name'
-            )
-            ->orderByDesc('i.created_at')
-            ->limit(30)
-            ->get()
-            ->map(function ($inv) {
-                $isExpired = now()->greaterThan($inv->expires_at);
-                $isUsed = $inv->used_at !== null;
-                $status = $isUsed ? 'used' : ($isExpired ? 'expired' : 'active');
-
-                // Ambil OTP aktif terakhir jika ada
-                $latestOtp = DB::table('admin_otps')
-                    ->where('invitation_token', $inv->token)
-                    ->where('used', false)
-                    ->where('expires_at', '>', now())
-                    ->latest()
-                    ->value('otp_code');
-
-                return [
-                    'id'              => $inv->id,
-                    'email'           => $inv->email,
-                    'token'           => $inv->token,
-                    'invite_url'      => url('/invite/register/' . $inv->token),
-                    'status'          => $status,
-                    'status_label'    => $isUsed ? 'Sudah Terdaftar' : ($isExpired ? 'Kadaluarsa' : 'Menunggu Pendaftaran'),
-                    'expires_at'      => date('d M Y, H:i', strtotime($inv->expires_at)),
-                    'used_at'         => $inv->used_at ? date('d M Y, H:i', strtotime($inv->used_at)) : null,
-                    'created_at'      => date('d M Y, H:i', strtotime($inv->created_at)),
-                    'invited_by_name' => $inv->invited_by_name ?? 'Super Admin',
-                    'active_otp'      => $latestOtp,
-                ];
-            });
-
-        return response()->json([
-            'success'     => true,
-            'max_admin'   => self::MAX_ADMIN,
-            'admin_count' => $admins->count(),
-            'admins'      => $admins,
-            'invitations' => $invitations,
-        ]);
-    }
-
-    /**
-     * Super Admin mencabut/menghapus akun Admin.
-     */
-    public function revokeAdmin(int $id): JsonResponse
-    {
-        $admin = User::where('id', $id)->first();
-
-        if (!$admin) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Admin tidak ditemukan.',
-            ], 404);
-        }
-
-        if ($admin->role === 'super_admin') {
-            return response()->json([
-                'success' => false,
-                'message' => 'Akun Super Admin tidak dapat dicabut.',
-            ], 403);
-        }
-
-        $email = $admin->email;
-        $username = $admin->username;
-        $admin->delete();
-
-        // Hapus juga status invitation lama agar email bisa diundang lagi jika perlu
-        if ($email) {
-            DB::table('admin_invitations')->where('email', $email)->delete();
-            DB::table('admin_otps')->where('email', $email)->delete();
-        }
-
-        return response()->json([
-            'success' => true,
-            'message' => "Akun Admin '{$username}' berhasil dicabut dan slot admin kini bertambah.",
-        ]);
-    }
-
-    /**
-     * Super Admin membatalkan undangan yang masih pending.
-     */
-    public function cancelInvite(int $id): JsonResponse
-    {
-        $invitation = DB::table('admin_invitations')->where('id', $id)->first();
-
-        if (!$invitation) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Undangan tidak ditemukan.',
-            ], 404);
-        }
-
-        DB::table('admin_otps')->where('invitation_token', $invitation->token)->delete();
-        DB::table('admin_invitations')->where('id', $id)->delete();
-
-        return response()->json([
-            'success' => true,
-            'message' => "Undangan untuk {$invitation->email} berhasil dibatalkan.",
-        ]);
+        return view('auth.invite-invalid', ['title' => $judul, 'message' => $pesan, 'canLogin' => $bisaMasuk]);
     }
 }

@@ -1,0 +1,62 @@
+/* Tambahan untuk langkah kode, QR, dan kode cadangan */
+.hidden { display: none !important; }
+
+.qr-box {
+  background: #fff;            /* QR harus hitam di atas putih agar terbaca */
+  border-radius: 12px;
+  padding: 12px;
+  width: fit-content;
+  margin: 0 auto 14px;
+  line-height: 0;
+}
+.qr-box svg { width: 200px; height: 200px; display: block; }
+
+.hint { font-size: 13px; opacity: .75; text-align: center; margin: 0 0 8px; }
+
+.secret-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 14px;
+}
+.secret-row code {
+  font-size: 13px;
+  letter-spacing: .08em;
+  word-break: break-all;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .06);
+}
+
+.mini {
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, .2);
+  background: transparent;
+  color: inherit;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font: inherit;
+  font-size: 13px;
+}
+.mini.wide { width: 100%; margin-bottom: 12px; }
+
+.codes {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 14px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.codes li {
+  text-align: center;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 15px;
+  letter-spacing: .06em;
+  padding: 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .06);
+}
+
+.form-section > .secondary { margin-top: 12px; display: block; text-align: center; }

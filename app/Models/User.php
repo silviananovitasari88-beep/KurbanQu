@@ -15,17 +15,24 @@ class User extends Authenticatable
         'email',
         'password',
         'role',
+        'is_active',
     ];
 
     protected $hidden = [
         'password',
         'remember_token',
+        'two_factor_secret',
+        'two_factor_recovery_codes',
     ];
 
     protected function casts(): array
     {
         return [
-            'password' => 'hashed',
+            'password'                  => 'hashed',
+            'is_active'                 => 'boolean',
+            'two_factor_secret'         => 'encrypted',
+            'two_factor_recovery_codes' => 'array',
+            'two_factor_confirmed_at'   => 'datetime',
         ];
     }
 }

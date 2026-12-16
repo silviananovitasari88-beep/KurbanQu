@@ -125,6 +125,11 @@
 </style>
 </head>
 <body>
+@php
+  $me = auth()->user();
+  $isSuper = $me && $me->role === 'super_admin';
+  $inisial = strtoupper(mb_substr($me->username ?? '?', 0, 2));
+@endphp
 
 <!-- ─── TOAST ─────────────────────────────────── -->
 <div class="toast" id="toast"></div>
@@ -180,9 +185,21 @@
     <div class="nav-item" onclick="navTo('settings',this)">
       <span class="nav-ico">⚙️</span> Pengaturan Sistem
     </div>
+    @if($isSuper)
+    <div class="nav-item" onclick="navTo('admins',this)">
+      <span class="nav-ico">🛡️</span> Kelola Admin
+    </div>
+    @endif
   </nav>
 
   <div class="sidebar-footer">
+    <div style="display:flex;align-items:center;gap:10px;padding:10px 12px;margin:0 8px 8px;border:1px solid var(--border);border-radius:12px;background:rgba(200,146,42,0.06);">
+      <div style="width:34px;height:34px;border-radius:10px;background:rgba(200,146,42,0.2);color:var(--gold);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px;font-family:'Syne',sans-serif;flex-shrink:0;">{{ $inisial }}</div>
+      <div style="min-width:0;">
+        <div style="font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="{{ $me->username }}">{{ $me->username }}</div>
+        <div style="font-size:10px;font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:{{ $isSuper ? 'var(--gold)' : 'var(--text3)' }};">{{ $isSuper ? 'Superadmin' : 'Admin' }}</div>
+      </div>
+    </div>
     <div class="nav-item" onclick="logout()" style="color:var(--red);">
       <span class="nav-ico">⏻</span> Logout
     </div>
@@ -749,8 +766,95 @@
       <div id="rekap-content"></div>
     </div><!-- /rekap -->
 
+
+    @if($isSuper)
+    <!-- ══════════════════════ KELOLA ADMIN (superadmin) ══ -->
+    <div class="page" id="pg-admins">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px;flex-wrap:wrap;gap:12px;">
+        <div>
+          <div style="font-family:'Syne',sans-serif;font-size:20px;font-weight:800;">Kelola Admin</div>
+          <div style="font-size:12px;color:var(--text3);margin-top:3px;">Undang, nonaktifkan, dan reset Authenticator admin</div>
+        </div>
+        <button class="btn btn-gold" id="btn-undang" onclick="adminUndang()">+ Undang Admin</button>
+      </div>
+
+      <div class="stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));margin-bottom:18px;">
+        <div class="stat-card" style="border:1px solid rgba(200,146,42,0.4);background:linear-gradient(135deg,rgba(200,146,42,0.12),rgba(26,18,8,0.7));">
+          <div class="stat-label" style="color:var(--gold2);font-weight:700;">Admin aktif</div>
+          <div class="stat-num" id="adm-aktif" style="color:var(--gold);">0</div>
+          <div class="stat-sub" id="adm-aktif-sub">dari 5 slot</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Undangan menunggu</div>
+          <div class="stat-num" id="adm-undangan">0</div>
+          <div class="stat-sub">berlaku 24 jam, sekali pakai</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Authenticator aktif</div>
+          <div class="stat-num" id="adm-2fa">0</div>
+          <div class="stat-sub">dari seluruh admin</div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:18px;">
+        <div class="card-header"><div class="card-title">🛡️ Daftar Admin</div></div>
+        <table class="data-table">
+          <thead>
+            <tr><th>Admin</th><th>Status</th><th>Authenticator</th><th>Terdaftar</th><th>Aksi</th></tr>
+          </thead>
+          <tbody id="adm-body"><tr><td colspan="5" style="color:var(--text3);">Memuat…</td></tr></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><div class="card-title">🔗 Undangan Menunggu</div></div>
+        <table class="data-table">
+          <thead>
+            <tr><th>Tautan</th><th>Berlaku sampai</th><th>Aksi</th></tr>
+          </thead>
+          <tbody id="und-body"><tr><td colspan="3" style="color:var(--text3);">Memuat…</td></tr></tbody>
+        </table>
+      </div>
+    </div><!-- /admins -->
+    @endif
+
   </div><!-- /content -->
 </main>
+
+<!-- ══════════════════════ MODAL: KONFIRMASI UMUM ══ -->
+<div class="modal-overlay" id="modal-konfirm">
+  <div class="modal" style="max-width:420px;">
+    <div class="modal-header">
+      <div class="modal-title" id="konfirm-judul">Konfirmasi</div>
+      <button class="modal-close" onclick="closeModal('modal-konfirm')">✕</button>
+    </div>
+    <p id="konfirm-teks" style="font-size:13px;color:var(--text3);margin:0 0 18px;line-height:1.5;"></p>
+    <div style="display:flex;gap:10px;justify-content:flex-end;">
+      <button class="btn btn-outline" onclick="closeModal('modal-konfirm')">Batal</button>
+      <button class="btn btn-gold" id="konfirm-ok">Ya</button>
+    </div>
+  </div>
+</div>
+
+@if($isSuper)
+<!-- ══════════════════════ MODAL: LINK UNDANGAN ══ -->
+<div class="modal-overlay" id="modal-undangan">
+  <div class="modal" style="max-width:460px;">
+    <div class="modal-header">
+      <div class="modal-title">🔗 Link Undangan Dibuat</div>
+      <button class="modal-close" onclick="closeModal('modal-undangan')">✕</button>
+    </div>
+    <p style="font-size:13px;color:var(--text3);margin:0 0 12px;line-height:1.5;">
+      Kirim ke calon admin lewat chat pribadi. Berlaku 24 jam dan hanya bisa dipakai sekali.
+    </p>
+    <input type="text" id="und-link" readonly onclick="this.select()" style="width:100%;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text);font-size:12px;">
+    <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap;">
+      <button class="btn btn-gold" style="flex:1;" id="und-salin">Salin link</button>
+      <button class="btn btn-outline" style="flex:1;" id="und-wa">Kirim lewat WhatsApp</button>
+    </div>
+  </div>
+</div>
+@endif
 
 <!-- ─── MODAL: TAMBAH PENERIMA KURBAN ───────────── -->
 <div class="modal-overlay" id="modal-penerima">
@@ -1301,6 +1405,177 @@ document.addEventListener('DOMContentLoaded', function() {
 
 <script src="{{ asset('js/rekap-tahunan.js') }}?v={{ filemtime(public_path('js/rekap-tahunan.js')) }}"></script>
 <script src="{{ asset('js/stok-crud.js') }}?v={{ filemtime(public_path('js/stok-crud.js')) }}"></script>
+<!-- Akun, logout, dan Kelola Admin -->
+<script>
+(function () {
+  const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
+  const el = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  async function api(method, url) {
+    try {
+      const res = await fetch(url, {
+        method,
+        credentials: 'same-origin',
+        headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrf }
+      });
+      const data = await res.json().catch(() => ({}));
+      return { ok: res.ok, status: res.status, data };
+    } catch (err) {
+      return { ok: false, status: 0, data: {} };
+    }
+  }
+
+  function galat(r) {
+    toast(r.data.message || (r.status === 0 ? 'Tidak bisa terhubung ke server.' : 'Terjadi kesalahan. Coba lagi.'), 'error');
+  }
+
+  // Pop-up konfirmasi (pengganti confirm bawaan browser)
+  function konfirmasi(judul, teks, labelOk, aksi) {
+    el('konfirm-judul').textContent = judul;
+    el('konfirm-teks').textContent = teks;
+    const ok = el('konfirm-ok');
+    ok.textContent = labelOk;
+    ok.onclick = () => { closeModal('modal-konfirm'); aksi(); };
+    openModal('modal-konfirm');
+  }
+
+  // Logout sungguhan: sesi di server diakhiri, lalu ke halaman masuk
+  window.logout = function () {
+    konfirmasi('Keluar dari akun?', 'Anda akan keluar dari dashboard dan perlu masuk lagi nanti.', 'Keluar', async () => {
+      await api('POST', '/logout');
+      window.location.href = '/login';
+    });
+  };
+
+  const pageAsli = window.navTo;
+  window.navTo = function (page, node) {
+    pageAsli(page, node);
+    if (page === 'admins') {
+      el('topbar-title').textContent = 'Kelola Admin';
+      el('topbar-sub').textContent = 'Undang, nonaktifkan, dan reset Authenticator admin';
+      kelolaAdminMuat();
+    }
+  };
+
+  if (!el('pg-admins')) return;   // bagian di bawah hanya untuk superadmin
+
+  const waktu = (iso) => new Date(iso).toLocaleString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+  async function kelolaAdminMuat() {
+    const r = await api('GET', '/super-admin/api/admins');
+    if (!r.ok) return galat(r);
+    const d = r.data;
+
+    el('adm-aktif').textContent = d.admin_aktif;
+    el('adm-aktif-sub').textContent = `dari ${d.max_admin} slot`;
+    el('adm-undangan').textContent = d.undangan.length;
+    el('adm-2fa').textContent = d.admins.filter((a) => a.two_factor).length;
+    el('btn-undang').dataset.penuh = d.admin_aktif >= d.max_admin ? '1' : '';
+
+    el('adm-body').innerHTML = d.admins.length ? d.admins.map((a) => `
+      <tr>
+        <td><strong>${esc(a.username)}</strong></td>
+        <td><span class="status-badge ${a.is_active ? 'status-done' : 'status-pending'}">${a.is_active ? 'Aktif' : 'Nonaktif'}</span></td>
+        <td><span class="status-badge ${a.two_factor ? 'status-done' : 'status-pending'}">${a.two_factor ? 'Aktif' : 'Belum'}</span></td>
+        <td style="color:var(--text3);font-size:12px;">${a.created_at ? esc(waktu(a.created_at)) : '—'}</td>
+        <td style="white-space:nowrap;">
+          <button class="btn btn-outline btn-sm" data-aksi="reset" data-id="${a.id}" data-nama="${esc(a.username)}">Reset 2FA</button>
+          <button class="btn btn-outline btn-sm" data-aksi="toggle" data-id="${a.id}" data-nama="${esc(a.username)}" data-aktif="${a.is_active ? 1 : 0}">${a.is_active ? 'Nonaktifkan' : 'Aktifkan'}</button>
+        </td>
+      </tr>`).join('')
+      : '<tr><td colspan="5" style="color:var(--text3);">Belum ada admin. Klik "+ Undang Admin" untuk mulai.</td></tr>';
+
+    el('und-body').innerHTML = d.undangan.length ? d.undangan.map((u) => `
+      <tr>
+        <td style="font-size:12px;color:var(--text3);max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(u.invite_url)}</td>
+        <td style="font-size:12px;">${esc(waktu(u.expires_at))}</td>
+        <td style="white-space:nowrap;">
+          <button class="btn btn-outline btn-sm" data-aksi="salin" data-url="${esc(u.invite_url)}">Salin link</button>
+          <button class="btn btn-outline btn-sm" data-aksi="batal" data-id="${u.id}">Batalkan</button>
+        </td>
+      </tr>`).join('')
+      : '<tr><td colspan="3" style="color:var(--text3);">Tidak ada undangan yang menunggu.</td></tr>';
+  }
+  window.kelolaAdminMuat = kelolaAdminMuat;
+
+  async function salin(teks) {
+    try {
+      await navigator.clipboard.writeText(teks);
+    } catch (err) {
+      const t = document.createElement('textarea');   // cadangan bila tanpa HTTPS
+      t.value = teks;
+      document.body.appendChild(t);
+      t.select();
+      document.execCommand('copy');
+      t.remove();
+    }
+    toast('Link disalin', 'success');
+  }
+
+  window.adminUndang = async function () {
+    const btn = el('btn-undang');
+    btn.disabled = true;
+    const r = await api('POST', '/super-admin/api/invite');
+    btn.disabled = false;
+    if (!r.ok) return galat(r);
+
+    el('und-link').value = r.data.invite_url;
+    openModal('modal-undangan');
+    kelolaAdminMuat();
+  };
+
+  el('und-salin').onclick = () => salin(el('und-link').value);
+  el('und-wa').onclick = () => {
+    const pesan = 'Halo, ini link undangan admin KurbanQu (berlaku 24 jam, sekali pakai):\n' + el('und-link').value;
+    window.open('https://wa.me/?text=' + encodeURIComponent(pesan), '_blank', 'noopener');
+  };
+
+  el('adm-body').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-aksi]');
+    if (!b) return;
+    const { id, nama } = b.dataset;
+
+    if (b.dataset.aksi === 'reset') {
+      konfirmasi(`Reset Authenticator ${nama}?`, `Di login berikutnya ${nama} harus scan QR baru. Pakai ini kalau HP admin hilang.`, 'Reset', async () => {
+        const r = await api('POST', `/super-admin/api/admin/${id}/reset-2fa`);
+        if (!r.ok) return galat(r);
+        toast(r.data.message, 'success');
+        kelolaAdminMuat();
+      });
+      return;
+    }
+
+    const ubah = async () => {
+      const r = await api('POST', `/super-admin/api/admin/${id}/toggle`);
+      if (!r.ok) return galat(r);
+      toast(r.data.message, 'success');
+      kelolaAdminMuat();
+    };
+
+    if (b.dataset.aktif === '1') {
+      konfirmasi(`Nonaktifkan ${nama}?`, `${nama} langsung keluar dan tidak bisa masuk sampai diaktifkan lagi.`, 'Nonaktifkan', ubah);
+    } else {
+      ubah();
+    }
+  });
+
+  el('und-body').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-aksi]');
+    if (!b) return;
+
+    if (b.dataset.aksi === 'salin') return salin(b.dataset.url);
+
+    konfirmasi('Batalkan undangan?', 'Link ini tidak bisa dipakai lagi.', 'Batalkan', async () => {
+      const r = await api('DELETE', `/super-admin/api/invite/${b.dataset.id}`);
+      if (!r.ok) return galat(r);
+      toast(r.data.message, 'success');
+      kelolaAdminMuat();
+    });
+  });
+})();
+</script>
+
 <!-- Auto-logout -->
 <script>
   (function(){

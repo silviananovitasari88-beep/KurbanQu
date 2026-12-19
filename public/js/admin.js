@@ -1,3 +1,41 @@
+// helper tampilan: escape HTML, sembunyikan No KK, argumen aman untuk onclick
+const KQU = {
+  esc: s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
+  mask: n => {
+    const d = String(n || '').replace(/\D/g, '');
+    if (!d) return '—';
+    return d.length >= 10 ? d.slice(0, 4) + '•'.repeat(d.length - 8) + d.slice(-4) : '•'.repeat(d.length - 2) + d.slice(-2);
+  },
+  js: s => KQU.esc(JSON.stringify(String(s == null ? '' : s))),
+  // polling ringan: diam saat tab tersembunyi, tidak menumpuk, langsung segar saat kembali
+  poll(fn, ms) {
+    let sibuk = false;
+    const jalan = async () => {
+      if (sibuk || document.hidden) return;
+      sibuk = true;
+      try { await fn(); } catch (e) { /* coba lagi di siklus berikut */ } finally { sibuk = false; }
+    };
+    setInterval(jalan, ms);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) jalan(); });
+  },
+  // muat library besar hanya saat dipakai (urutan URL = cadangan)
+  _lib: {},
+  lib(nama) {
+    if (KQU._lib[nama]) return KQU._lib[nama];
+    const urls = (window.KQ_LIBS || {})[nama] || [];
+    const muat = i => new Promise((ok, gagal) => {
+      if (i >= urls.length) return gagal(new Error('Library ' + nama + ' gagal dimuat'));
+      const s = document.createElement('script');
+      s.src = urls[i];
+      s.onload = ok;
+      s.onerror = () => { s.remove(); muat(i + 1).then(ok, gagal); };
+      document.head.appendChild(s);
+    });
+    return (KQU._lib[nama] = muat(0).catch(e => { delete KQU._lib[nama]; throw e; }));
+  },
+};
+let lastDistSig = '', lastStokSig = '', lastTrackSig = '';
+
 // ═══════════════════════════════════════════
 // DATA
 // ═══════════════════════════════════════════
@@ -200,7 +238,7 @@ async function loadMudhohiFromServer() {
     const list = HEWAN.filter(h => h.jenis.toLowerCase() === jenis.toLowerCase());
     sel.disabled = false;
     sel.innerHTML = '<option value="">-- Pilih Hewan (id_hewan) --</option>' +
-      list.map(h => `<option value="${h.id_hewan}">#${h.id_hewan} · ${h.label}</option>`).join('') +
+      list.map(h => `<option value="${h.id_hewan}">#${h.id_hewan} · ${KQU.esc(h.label)}</option>`).join('') +
       (list.length ? '' : '<option value="" disabled>Belum ada hewan jenis ini — tambah di Data Hewan</option>');
   }
 
@@ -273,7 +311,7 @@ async function loadMudhohiFromServer() {
     } catch(e) {}
   }
 
-  async function loadStokFromServer() {
+  async function loadStokFromServer(hanyaBerubah = false) {
     try {
       const res = await fetch('/admin/api/stok', {
         headers: { 'Accept': 'application/json' }
@@ -281,6 +319,9 @@ async function loadMudhohiFromServer() {
       if (res.ok) {
         const payload = await res.json();
         if (payload.success && payload.data) {
+          const sig = JSON.stringify(payload.data);
+          if (hanyaBerubah && sig === lastStokSig) return;
+          lastStokSig = sig;
           STOK = payload.data;
           saveStokLocal();
           renderStokUI();
@@ -376,10 +417,10 @@ async function loadMudhohiFromServer() {
                 ${sign} ${l.jumlah} (${labelTipe})
               </span>
               <div style="flex:1;min-width:0;">
-                <div style="font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${ket}">${ket}</div>
+                <div style="font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${KQU.esc(ket)}">${KQU.esc(ket)}</div>
                 <div style="font-size:10px;color:var(--text3);">Sisa setelahnya: <strong style="color:var(--gold);">${l.stok_sesudah}</strong> paket</div>
               </div>
-              <div style="font-size:10px;color:var(--text3);white-space:nowrap;">${waktu}</div>
+              <div style="font-size:10px;color:var(--text3);white-space:nowrap;">${KQU.esc(waktu)}</div>
             </div>
           `;
         }).join('');
@@ -571,7 +612,7 @@ async function loadMudhohiFromServer() {
   }
   window.submitKoreksiStokAction = submitKoreksiStokAction;
 
-  async function refreshDistribusiSnapshot() {
+  async function refreshDistribusiSnapshot(hanyaBerubah = false) {
     try {
       const response = await fetch('/admin/api/distribusi/snapshot', {
         headers: { Accept: 'application/json' },
@@ -580,6 +621,9 @@ async function loadMudhohiFromServer() {
       const payload = await response.json();
       // Normalisasi key: strip non-digit agar cocok dengan nkk localStorage
       const rawData = payload.data || {};
+      const sig = JSON.stringify(rawData);
+      if (hanyaBerubah && sig === lastDistSig) return;
+      lastDistSig = sig;
       backendDistribusiByKk = {};
       Object.entries(rawData).forEach(([k, v]) => {
         const normKey = String(k).replace(/\D/g, '');
@@ -713,6 +757,8 @@ function nowDateTime() {
     document.getElementById('topbar-title').textContent = title;
     document.getElementById('topbar-sub').textContent   = sub;
     currentPage = page;
+    if (page === 'upload') KQU.lib('xlsx').catch(() => {});
+    if (page === 'distribusi') KQU.lib('qr').catch(() => {});
     // Render on navigate
     if (page === 'dashboard')  renderDashboard();
     if (page === 'hewan')      renderHewanTable();
@@ -730,12 +776,14 @@ function nowDateTime() {
   let _toastTimer;
   function toast(msg, type = 'info') {
     const el = document.getElementById('toast');
-    el.innerHTML = (type === 'success' ? '✓ ' : type === 'error' ? '✗ ' : 'ℹ ') + msg;
+    el.textContent = (type === 'success' ? '✓ ' : type === 'error' ? '✗ ' : 'ℹ ') + msg;
     el.className = 'toast ' + type + ' show';
     clearTimeout(_toastTimer);
     _toastTimer = setTimeout(() => el.classList.remove('show'), 3000);
   }
   
+  window.showToast = window.showToast || ((m, t) => toast(String(m).replace(/^[✅❌⏳]\s*/, ''), t));
+
   // ═══════════════════════════════════════════
   // MODAL
   // ═══════════════════════════════════════════
@@ -794,9 +842,9 @@ function nowDateTime() {
     const dashList = document.getElementById('dash-animal-list');
     dashList.innerHTML = getAnimalsThisYear().slice(0, 3).map(a => {
       const st = animalStatus(a);
-      return `<div class="animal-row" onclick="showDetailHewanFk('${a.id_hewan}')">
+      return `<div class="animal-row" onclick="showDetailHewanFk(${KQU.js(a.id_hewan)})">
         <div class="animal-avatar">${a.emoji}</div>
-        <div><div class="animal-name">${a.label}</div><div class="animal-sub">${a.sehat} · ${a.syariat} · ${a.umur}</div></div>
+        <div><div class="animal-name">${KQU.esc(a.label)}</div><div class="animal-sub">${a.sehat} · ${a.syariat} · ${KQU.esc(a.umur)}</div></div>
         <span class="status-badge ${st === 'done' ? 'status-done' : st === 'active' ? 'status-active' : 'status-pending'}">${st === 'done' ? 'Selesai' : st === 'active' ? 'Diproses' : 'Pending'}</span>
       </div>`;
     }).join('') + `<div style="text-align:center;margin-top:10px;"><button class="btn btn-ghost btn-sm" onclick="navTo('hewan',document.querySelectorAll('.nav-item')[1])">Lihat semua ${getAnimalsThisYear().length} hewan →</button></div>`;
@@ -812,9 +860,9 @@ function nowDateTime() {
           ${i < TIMELINE.length - 1 ? '<div class="tl-line"></div>' : ''}
           <div class="tl-dot">${t.status === 'done' ? '✓' : t.status === 'active' ? t.icon : ''}</div>
           <div class="tl-content">
-            <div class="tl-label">${t.label}</div>
-            <div class="tl-desc">${t.desc}</div>
-            <div class="tl-time">${t.time}</div>
+            <div class="tl-label">${KQU.esc(t.label)}</div>
+            <div class="tl-desc">${KQU.esc(t.desc)}</div>
+            <div class="tl-time">${KQU.esc(t.time)}</div>
           </div>
         </div>`).join('') + `</div>`;
   }
@@ -848,13 +896,13 @@ function nowDateTime() {
         <td><strong>#${a.id_hewan}</strong></td>
         <td><div style="display:flex;align-items:center;gap:10px;">
           <div class="animal-avatar" style="width:34px;height:34px;font-size:16px;">${a.emoji}</div>
-          <strong>${a.label}</strong></div></td>
-        <td><span style="font-size:11px;font-weight:700;color:var(--gold2);">${a.jenisLabel}</span> <span style="color:var(--text3);font-size:10px;">(${a.jenis})</span></td>
-        <td>${a.umur} · ${a.berat}</td>
+          <strong>${KQU.esc(a.label)}</strong></div></td>
+        <td><span style="font-size:11px;font-weight:700;color:var(--gold2);">${KQU.esc(a.jenisLabel)}</span> <span style="color:var(--text3);font-size:10px;">(${KQU.esc(a.jenis)})</span></td>
+        <td>${KQU.esc(a.umur)} · ${KQU.esc(a.berat)}</td>
         <td><span style="font-weight:700;color:var(--gold2);">${a.mudhohi.length}</span> orang</td>
         <td><span class="status-badge ${status === 'done' ? 'status-done' : status === 'active' ? 'status-active' : 'status-pending'}">${status === 'done' ? 'Selesai' : status === 'active' ? 'Diproses' : 'Pending'}</span></td>
-        <td><button class="btn btn-ghost btn-sm" onclick="showDetailHewanFk('${a.id_hewan}')">Detail</button>
-            <button class="btn btn-danger btn-sm" style="margin-left:4px;" onclick="deleteHewan('${a.id_hewan}')">Hapus</button></td>
+        <td><button class="btn btn-ghost btn-sm" onclick="showDetailHewanFk(${KQU.js(a.id_hewan)})">Detail</button>
+            <button class="btn btn-danger btn-sm" style="margin-left:4px;" onclick="deleteHewan(${KQU.js(a.id_hewan)})">Hapus</button></td>
       </tr>`;
     }).join('');
   }
@@ -901,19 +949,19 @@ function nowDateTime() {
       <div class="detail-card">
         <div class="detail-row"><div class="detail-key">id_hewan (FK)</div><div class="detail-val" style="font-family:monospace;color:var(--blue);">#${h.id_hewan}</div></div>
         <div class="detail-row"><div class="detail-key">Jenis Hewan</div><div class="detail-val">${d.jenisLabel} <code style="font-size:10px;color:var(--text3);">enum: ${h.jenis}</code></div></div>
-        <div class="detail-row"><div class="detail-key">Umur</div><div class="detail-val">${h.umur || '—'}</div></div>
+        <div class="detail-row"><div class="detail-key">Umur</div><div class="detail-val">${KQU.esc(h.umur || '—')}</div></div>
         <div class="detail-row"><div class="detail-key">Sehat</div><div class="detail-val">${sehatBadge}</div></div>
-        <div class="detail-row"><div class="detail-key">Cacat</div><div class="detail-val">${cacatBadge}${h.cacat_ket ? ' · ' + h.cacat_ket : ''}</div></div>
+        <div class="detail-row"><div class="detail-key">Cacat</div><div class="detail-val">${cacatBadge}${h.cacat_ket ? ' · ' + KQU.esc(h.cacat_ket) : ''}</div></div>
         <div class="detail-row"><div class="detail-key">Syariat</div><div class="detail-val">${syariatBadge}</div></div>
-        <div class="detail-row"><div class="detail-key">Berat</div><div class="detail-val">${h.berat || '—'}</div></div>
+        <div class="detail-row"><div class="detail-key">Berat</div><div class="detail-val">${KQU.esc(h.berat || '—')}</div></div>
       </div>
       <div style="font-size:12px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.5px;margin-bottom:10px;">Mudhohi terhubung (${mh.length})</div>
       ${mh.length ? mh.map(m => {
         const c = AVC[m.warna] || AVC.brown;
         const claimed = claimedSet.has(mudhohiKey(m));
         return `<div style="display:flex;align-items:center;gap:12px;padding:10px 14px;background:var(--bg3);border-radius:10px;margin-bottom:6px;">
-          <div class="avatar" style="background:${c.bg};color:${c.color};">${m.i}</div>
-          <div style="flex:1;"><strong style="font-size:13px;">${m.nama}</strong><div style="font-size:11px;color:var(--text3);">Bagian: ${m.bagian||'kurban penuh'} · QR #${m.id_mudhohi}</div></div>
+          <div class="avatar" style="background:${c.bg};color:${c.color};">${KQU.esc(m.i)}</div>
+          <div style="flex:1;"><strong style="font-size:13px;">${KQU.esc(m.nama)}</strong><div style="font-size:11px;color:var(--text3);">Bagian: ${KQU.esc(m.bagian||'kurban penuh')} · QR #${m.id_mudhohi}</div></div>
           ${claimed ? '<span class="status-badge status-done">✓ Diambil</span>' : '<span class="status-badge status-pending">Belum</span>'}
         </div>`;
       }).join('') : '<div class="empty-state" style="padding:20px;"><div class="empty-ico">👥</div>Belum ada mudhohi</div>'}`;
@@ -946,27 +994,27 @@ function nowDateTime() {
           <div style="display:flex;align-items:center;gap:8px;">
             ${miniQR(qr)}
             <div>
-              <div style="font-family:monospace;font-size:11px;font-weight:700;color:var(--blue);">#${qr}</div>
+              <div style="font-family:monospace;font-size:11px;font-weight:700;color:var(--blue);">#${KQU.esc(qr)}</div>
               <div style="font-size:10px;color:var(--text3);">id_mudhohi</div>
             </div>
           </div>
         </td>
         <td><div style="display:flex;align-items:center;gap:10px;">
-          <div class="avatar" style="background:${c.bg};color:${c.color};">${m.i}</div>
-          <div><strong>${m.nama}</strong><div style="font-size:10px;color:var(--text3);margin-top:2px;">${m.nama_ayah ? 'Bin ' + m.nama_ayah : '—'}</div>
-          <div style="font-size:10px;color:var(--text3);font-family:monospace;">KK: ${m.nkk||'—'}</div></div></div></td>
-        <td style="font-size:12px;">${m.alamat||'—'}</td>
-        <td style="font-size:12px;">${m.notelp||'—'}</td>
+          <div class="avatar" style="background:${c.bg};color:${c.color};">${KQU.esc(m.i)}</div>
+          <div><strong>${KQU.esc(m.nama)}</strong><div style="font-size:10px;color:var(--text3);margin-top:2px;">${m.nama_ayah ? 'Bin ' + KQU.esc(m.nama_ayah) : '—'}</div>
+          <div style="font-size:10px;color:var(--text3);font-family:monospace;">KK: ${KQU.mask(m.nkk)}</div></div></div></td>
+        <td style="font-size:12px;">${KQU.esc(m.alamat||'—')}</td>
+        <td style="font-size:12px;">${KQU.esc(m.notelp||'—')}</td>
         <td>
-          <button type="button" class="btn-hewan-fk" onclick="showDetailHewanFk('${m.hewan_id_hewan}')" title="Lihat data hewan FK #${m.hewan_id_hewan}">
+          <button type="button" class="btn-hewan-fk" onclick="showDetailHewanFk(${KQU.js(m.hewan_id_hewan)})" title="Lihat data hewan FK #${m.hewan_id_hewan}">
             <span class="btn-hewan-fk-ico">${m.animalEmoji}</span>
-            <span class="btn-hewan-fk-text">${m.jenisLabel}</span>
+            <span class="btn-hewan-fk-text">${KQU.esc(m.jenisLabel)}</span>
             <span class="btn-hewan-fk-id">#${m.hewan_id_hewan}</span>
           </button>
         </td>
-        <td><div>${m.bagian||'Kurban penuh'}</div>${m.req ? `<div style="font-size:10px;color:var(--gold2);margin-top:2px;">Req: ${m.req}</div>` : ''}</td>
+        <td><div>${KQU.esc(m.bagian||'Kurban penuh')}</div>${m.req ? `<div style="font-size:10px;color:var(--gold2);margin-top:2px;">Req: ${KQU.esc(m.req)}</div>` : ''}</td>
         <td><span class="status-badge ${claimed ? 'status-done' : 'status-pending'}">${claimed ? '✓ Diambil' : 'Belum'}</span></td>
-        <td>${!claimed ? `<button class="btn btn-gold btn-sm" onclick="markClaimed('${m.id_mudhohi}')">✓ Tandai Diambil</button>` : `<button class="btn btn-ghost btn-sm" onclick="unmarkClaimed('${m.id_mudhohi}')">Batalkan</button>`}</td>
+        <td>${!claimed ? `<button class="btn btn-gold btn-sm" onclick="markClaimed(${KQU.js(m.id_mudhohi)})">✓ Tandai Diambil</button>` : `<button class="btn btn-ghost btn-sm" onclick="unmarkClaimed(${KQU.js(m.id_mudhohi)})">Batalkan</button>`}</td>
       </tr>`;
     }).join('');
   }
@@ -984,9 +1032,9 @@ function nowDateTime() {
           ${t.status==='done'?'✓':t.icon}
         </div>
         <div style="flex:1;">
-          <div style="font-size:14px;font-weight:700;color:${t.status==='pending'?'var(--text3)':'var(--text)'};">${t.label}</div>
-          <div style="font-size:12px;color:var(--text3);margin-top:3px;">${t.desc}</div>
-          <div style="font-size:11px;color:var(--text3);margin-top:5px;font-weight:600;">${t.time}</div>
+          <div style="font-size:14px;font-weight:700;color:${t.status==='pending'?'var(--text3)':'var(--text)'};">${KQU.esc(t.label)}</div>
+          <div style="font-size:12px;color:var(--text3);margin-top:3px;">${KQU.esc(t.desc)}</div>
+          <div style="font-size:11px;color:var(--text3);margin-top:5px;font-weight:600;">${KQU.esc(t.time)}</div>
         </div>
         <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end;flex-shrink:0;">
           <span class="status-badge ${t.status==='done'?'status-done':t.status==='active'?'status-active':'status-pending'}">${t.status==='done'?'Selesai':t.status==='active'?'Berjalan':'Menunggu'}</span>
@@ -1003,6 +1051,7 @@ function nowDateTime() {
   
   function setStatus(idx, status) {
     const old = TIMELINE[idx].status;
+    lastTrackSig = '';
     TIMELINE[idx].status = status;
     if (status !== 'pending') TIMELINE[idx].time = nowTime();
     else TIMELINE[idx].time = '—';
@@ -1032,7 +1081,7 @@ function nowDateTime() {
     if (!trackingLog.length) { el.innerHTML = '<div class="empty-state"><div class="empty-ico">📝</div>Belum ada update</div>'; return; }
     el.innerHTML = trackingLog.map(l => `
       <div style="display:flex;gap:10px;align-items:flex-start;padding:10px 16px;border-bottom:1px solid var(--border);">
-        <div style="font-size:11px;color:var(--text3);white-space:nowrap;margin-top:1px;">${l.time}</div>
+        <div style="font-size:11px;color:var(--text3);white-space:nowrap;margin-top:1px;">${KQU.esc(l.time)}</div>
         <div style="font-size:12px;color:${l.type==='success'?'var(--green)':l.type==='error'?'var(--red)':'var(--text2)'};">${l.msg}</div>
       </div>`).join('');
   }
@@ -1057,13 +1106,16 @@ function nowDateTime() {
     updateDistStats();
   }
 
-  function startScanner() {
+  async function startScanner() {
     const readerEl = document.getElementById('qr-reader');
     const placeholderEl = document.getElementById('scanner-placeholder');
     const btnStart = document.getElementById('btn-start');
     const btnStop = document.getElementById('btn-stop');
 
     if (!readerEl) return;
+    if (typeof Html5Qrcode === 'undefined') {
+      try { await KQU.lib('qr'); } catch (e) { toast('Library scanner gagal dimuat. Periksa koneksi internet.', 'error'); return; }
+    }
 
     readerEl.style.display = 'block';
     placeholderEl.style.display = 'none';
@@ -1132,7 +1184,7 @@ function nowDateTime() {
     resultEl.innerHTML = `
       <div style="background:rgba(200,146,42,0.08);border:1px solid rgba(200,146,42,0.3);border-radius:14px;padding:20px;text-align:center;">
         <div style="font-size:24px;margin-bottom:8px;">🔍</div>
-        <div style="font-size:14px;color:var(--text2);">Mencari data untuk QR: <code>${qrCode}</code>...</div>
+        <div style="font-size:14px;color:var(--text2);">Mencari data untuk QR: <code>${KQU.esc(qrCode)}</code>...</div>
       </div>`;
 
     try {
@@ -1181,7 +1233,7 @@ function nowDateTime() {
             <div style="font-size:36px;">❌</div>
             <div>
               <div style="font-size:17px;font-weight:700;color:var(--red);">QR Tidak Dikenali</div>
-              <div style="font-size:12px;color:var(--text3);margin-top:4px;">Kode: <code>${qrCode}</code> — tidak terdaftar sebagai penerima.</div>
+              <div style="font-size:12px;color:var(--text3);margin-top:4px;">Kode: <code>${KQU.esc(qrCode)}</code> — tidak terdaftar sebagai penerima.</div>
               <div style="font-size:11px;color:var(--text3);margin-top:6px;">Pastikan warga terdaftar di Daftar Penerima Kurban.</div>
             </div>
           </div>
@@ -1210,10 +1262,10 @@ function nowDateTime() {
         <div style="display:flex;align-items:center;gap:14px;margin-bottom:16px;">
           <div style="width:52px;height:52px;border-radius:50%;background:${claimed ? 'rgba(224,85,85,0.15)' : 'var(--green-bg)'};display:flex;align-items:center;justify-content:center;font-size:24px;">${claimed ? '⚠️' : '✅'}</div>
           <div style="flex:1;">
-            <div style="font-size:17px;font-weight:700;color:var(--text);">${nama}</div>
-            <div style="font-size:12px;color:var(--text3);">No KK: ${nkk} · Antrian: <strong>#${antrian}</strong></div>
-            <div style="font-size:12px;color:var(--text3);">QR: <strong>${qr}</strong></div>
-            ${alamat ? `<div style="font-size:11px;color:var(--text3);margin-top:2px;">📍 ${alamat}</div>` : ''}
+            <div style="font-size:17px;font-weight:700;color:var(--text);">${KQU.esc(nama)}</div>
+            <div style="font-size:12px;color:var(--text3);">No KK: ${KQU.mask(nkk)} · Antrian: <strong>#${KQU.esc(antrian)}</strong></div>
+            <div style="font-size:12px;color:var(--text3);">QR: <strong>${KQU.esc(qr)}</strong></div>
+            ${alamat ? `<div style="font-size:11px;color:var(--text3);margin-top:2px;">📍 ${KQU.esc(alamat)}</div>` : ''}
           </div>
           <span class="status-badge ${claimed ? 'status-active' : 'status-done'}" style="margin-left:auto;">${claimed ? '⚠ Sudah Diambil' : '✓ Valid'}</span>
         </div>
@@ -1223,8 +1275,8 @@ function nowDateTime() {
             ? `<div style="font-size:13px;color:var(--red);background:rgba(224,85,85,0.08);padding:10px 14px;border-radius:8px;margin-bottom:10px;">⚠️ <strong>Stok Daging Kurban Habis (0 paket)!</strong><br>Silakan tambah stok sebelum konfirmasi pengambilan.</div>
                <button class="btn btn-gold btn-lg" style="width:100%;" onclick="openModalTambahStok()">+ Tambah Stok Daging</button>`
             : (d.id_stok
-                ? `<button class="btn btn-gold btn-lg" style="width:100%;" onclick="_confirmScanByServer(${d.id_stok},'${nkk}','${qr}')">✓ Tandai Sudah Mengambil (QR Scan)</button>`
-                : `<button class="btn btn-gold btn-lg" style="width:100%;" onclick="markPenerimaClaimed('${d.id_penerima}','QR')">✓ Tandai Sudah Mengambil (QR)</button>`
+                ? `<button class="btn btn-gold btn-lg" style="width:100%;" onclick="_confirmScanByServer(${d.id_stok},${KQU.js(nkk)},${KQU.js(qr)})">✓ Tandai Sudah Mengambil (QR Scan)</button>`
+                : `<button class="btn btn-gold btn-lg" style="width:100%;" onclick="markPenerimaClaimed(${KQU.js(d.id_penerima)},'QR')">✓ Tandai Sudah Mengambil (QR)</button>`
               )
         }
       </div>`;
@@ -1373,7 +1425,7 @@ function nowDateTime() {
                 jumlah: 1,
                 stok_sebelum: STOK.stok_tersedia + 1,
                 stok_sesudah: STOK.stok_tersedia,
-                keterangan: `Pengambilan (${mt}) - ${p.nama}`,
+                keterangan: `Pengambilan (${mt}) - ${KQU.esc(p.nama)}`,
                 created_at: nowDateTime()
             });
             saveStokLocal();
@@ -1601,8 +1653,8 @@ function nowDateTime() {
     if (el) el.innerHTML = logs.map((l, i) => `
       <div style="display:flex;align-items:center;gap:12px;padding:11px 16px;border-bottom:1px solid var(--border);">
         <div style="width:28px;height:28px;border-radius:50%;background:var(--green-bg);color:var(--green);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex-shrink:0;">${i+1}</div>
-        <div style="flex:1;"><strong style="font-size:13px;">${l.nama}</strong><div style="font-size:11px;color:var(--text3);">${l.nkk || l.animal || ''} · ${l.method || 'QR'}</div></div>
-        <div style="font-size:11px;color:var(--text3);font-weight:600;">${l.time}</div>
+        <div style="flex:1;"><strong style="font-size:13px;">${KQU.esc(l.nama)}</strong><div style="font-size:11px;color:var(--text3);">${l.nkk ? KQU.mask(l.nkk) : KQU.esc(l.animal || '')} · ${KQU.esc(l.method || 'QR')}</div></div>
+        <div style="font-size:11px;color:var(--text3);font-weight:600;">${KQU.esc(l.time)}</div>
       </div>`).join('');
   }
   
@@ -1781,11 +1833,11 @@ const stBadge = r.claimed
       // ── Aksi admin
       const aksiBtn = !r.claimed
         ? `<button class="btn btn-gold btn-sm" style="width:100%;" title="Tandai selesai secara manual"
-             onclick="markDistribusiManual('${r.id_stok}','${r.noKK}','${r.qrCode}')">
+             onclick="markDistribusiManual(${KQU.js(r.id_stok)},${KQU.js(r.noKK)},${KQU.js(r.qrCode)})">
              👆 Tandai Manual
            </button>`
         : `<button class="btn btn-ghost btn-sm" style="width:100%;font-size:10px;"
-             onclick="unmarkPenerimaClaimed('${r.id_penerima}');renderTabelDistribusi();">
+             onclick="unmarkPenerimaClaimed(${KQU.js(r.id_penerima)});renderTabelDistribusi();">
              ↩ Batalkan
            </button>`;
 
@@ -1795,11 +1847,11 @@ const stBadge = r.claimed
         </td>
         <td>
           <div style="display:flex;align-items:center;gap:10px;">
-            <div class="avatar" style="background:${c.bg};color:${c.color};font-size:11px;width:36px;height:36px;">${initials}</div>
+            <div class="avatar" style="background:${c.bg};color:${c.color};font-size:11px;width:36px;height:36px;">${KQU.esc(initials)}</div>
             <div>
-              <div style="font-size:13px;font-weight:600;color:var(--text);">${r.nama}</div>
-              <div style="font-size:10px;color:var(--text3);margin-top:2px;font-family:monospace;letter-spacing:.3px;">KK: ${r.noKK}</div>
-              ${r.alamat ? `<div style="font-size:10px;color:var(--text3);">📍 ${r.alamat}</div>` : ''}
+              <div style="font-size:13px;font-weight:600;color:var(--text);">${KQU.esc(r.nama)}</div>
+              <div style="font-size:10px;color:var(--text3);margin-top:2px;font-family:monospace;letter-spacing:.3px;">KK: ${KQU.mask(r.noKK)}</div>
+              ${r.alamat ? `<div style="font-size:10px;color:var(--text3);">📍 ${KQU.esc(r.alamat)}</div>` : ''}
             </div>
           </div>
         </td>
@@ -1807,15 +1859,15 @@ const stBadge = r.claimed
           <div style="display:flex;align-items:center;gap:8px;">
             <div style="opacity:${r.downloaded ? 1 : 0.4};transition:opacity .3s;">${miniQR(r.qrCode)}</div>
             <div>
-              <div style="font-family:monospace;font-size:10px;color:var(--blue);background:rgba(91,156,246,0.08);border:1px solid rgba(91,156,246,0.15);padding:3px 7px;border-radius:5px;">${r.qrCode}</div>
-              ${r.notelp ? `<div style="font-size:10px;color:var(--text3);margin-top:3px;">📞 ${r.notelp}</div>` : ''}
+              <div style="font-family:monospace;font-size:10px;color:var(--blue);background:rgba(91,156,246,0.08);border:1px solid rgba(91,156,246,0.15);padding:3px 7px;border-radius:5px;">${KQU.esc(r.qrCode)}</div>
+              ${r.notelp ? `<div style="font-size:10px;color:var(--text3);margin-top:3px;">📞 ${KQU.esc(r.notelp)}</div>` : ''}
             </div>
           </div>
         </td>
         <td style="text-align:center;">${dlBadge}${dlBtn}</td>
         <td>${stBadge}</td>
         <td style="text-align:center;">${mtdBadge}</td>
-        <td style="font-size:11px;">${r.waktu !== '-' ? `<span style="color:var(--text2);font-weight:600;">${r.waktu}</span>` : '<span style="color:var(--text3);">—</span>'}</td>
+        <td style="font-size:11px;">${r.waktu !== '-' ? `<span style="color:var(--text2);font-weight:600;">${KQU.esc(r.waktu)}</span>` : '<span style="color:var(--text3);">—</span>'}</td>
         <td style="text-align:center;">${aksiBtn}</td>
       </tr>`;
     }).join('');
@@ -1887,11 +1939,11 @@ const stBadge = r.claimed
       const warnas = ['brown','green','amber','purple'];
       const c = AVC[warnas[seed % 4]] || AVC.brown;
       const initials = p.nama.split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 2);
-      return `<div style="display:flex;align-items:center;gap:12px;padding:11px 14px;background:var(--bg3);border-radius:10px;margin-bottom:7px;border:1px solid ${claimed?'rgba(78,203,113,0.2)':'var(--border)'};cursor:pointer;transition:background .15s;" onclick="showTabelScanResult('${p.id_penerima}')" onmouseover="this.style.background='var(--bg4)'" onmouseout="this.style.background='var(--bg3)'">
-        <div class="avatar" style="background:${c.bg};color:${c.color};font-size:11px;">${initials}</div>
+      return `<div style="display:flex;align-items:center;gap:12px;padding:11px 14px;background:var(--bg3);border-radius:10px;margin-bottom:7px;border:1px solid ${claimed?'rgba(78,203,113,0.2)':'var(--border)'};cursor:pointer;transition:background .15s;" onclick="showTabelScanResult(${KQU.js(p.id_penerima)})" onmouseover="this.style.background='var(--bg4)'" onmouseout="this.style.background='var(--bg3)'">
+        <div class="avatar" style="background:${c.bg};color:${c.color};font-size:11px;">${KQU.esc(initials)}</div>
         <div style="flex:1;">
-          <strong style="font-size:13px;">${p.nama}</strong>
-          <div style="font-size:11px;color:var(--text3);">KK: ${p.nkk || '—'} · QR: <strong style="color:var(--gold2);">${p.qrCode}</strong>${p.alamat ? ' · ' + p.alamat : ''}</div>
+          <strong style="font-size:13px;">${KQU.esc(p.nama)}</strong>
+          <div style="font-size:11px;color:var(--text3);">KK: ${KQU.mask(p.nkk)} · QR: <strong style="color:var(--gold2);">${KQU.esc(p.qrCode)}</strong>${p.alamat ? ' · ' + KQU.esc(p.alamat) : ''}</div>
         </div>
         ${claimed ? '<span class="status-badge status-done" style="font-size:10px;">✓ Diambil</span>' : '<span style="color:var(--text3);font-size:18px;">›</span>'}
       </div>`;
@@ -1912,9 +1964,9 @@ const stBadge = r.claimed
         <div style="display:flex;align-items:center;gap:14px;margin-bottom:16px;">
           <div style="width:52px;height:52px;border-radius:50%;background:${claimed?'rgba(224,85,85,0.15)':'var(--green-bg)'};display:flex;align-items:center;justify-content:center;font-size:24px;">${claimed?'⚠️':'✅'}</div>
           <div style="flex:1;">
-            <div style="font-size:17px;font-weight:700;color:var(--text);">${p.nama}</div>
-            <div style="font-size:12px;color:var(--text3);">No KK: ${p.nkk} · QR: <strong style="color:var(--gold2);">${p.qrCode}</strong></div>
-            ${p.alamat ? `<div style="font-size:11px;color:var(--text3);margin-top:2px;">📍 ${p.alamat}</div>` : ''}
+            <div style="font-size:17px;font-weight:700;color:var(--text);">${KQU.esc(p.nama)}</div>
+            <div style="font-size:12px;color:var(--text3);">No KK: ${KQU.mask(p.nkk)} · QR: <strong style="color:var(--gold2);">${KQU.esc(p.qrCode)}</strong></div>
+            ${p.alamat ? `<div style="font-size:11px;color:var(--text3);margin-top:2px;">📍 ${KQU.esc(p.alamat)}</div>` : ''}
           </div>
           <span class="status-badge ${claimed?'status-active':'status-done'}" style="margin-left:auto;">${claimed?'⚠ Sudah Diambil':'✓ Valid'}</span>
         </div>
@@ -1923,7 +1975,7 @@ const stBadge = r.claimed
           : (STOK.stok_tersedia <= 0)
             ? `<div style="font-size:13px;color:var(--red);background:rgba(224,85,85,0.08);padding:10px 14px;border-radius:8px;margin-bottom:10px;">⚠️ <strong>Stok Daging Kurban Habis (0 paket)!</strong><br>Silakan tambah stok sebelum menandai.</div>
                <button class="btn btn-gold btn-lg" style="width:100%;" onclick="openModalTambahStok()">+ Tambah Stok Daging</button>`
-            : `<button class="btn btn-gold btn-lg" style="width:100%;" onclick="markPenerimaClaimed('${p.id_penerima}','Manual');showTabelScanResult('${p.id_penerima}');renderTabelDistribusi();">👆 Tandai Sudah Mengambil</button>`}
+            : `<button class="btn btn-gold btn-lg" style="width:100%;" onclick="markPenerimaClaimed(${KQU.js(p.id_penerima)},'Manual');showTabelScanResult(${KQU.js(p.id_penerima)});renderTabelDistribusi();">👆 Tandai Sudah Mengambil</button>`}
       </div>`;
     renderTabelDistLog();
   }
@@ -1938,8 +1990,8 @@ const stBadge = r.claimed
     el.innerHTML = penerimaDistLog.slice(0, 10).map((l, i) => `
       <div style="display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--border);">
         <div style="width:24px;height:24px;border-radius:50%;background:var(--green-bg);color:var(--green);display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;flex-shrink:0;">${i+1}</div>
-        <div style="flex:1;"><strong style="font-size:12px;">${l.nama}</strong><div style="font-size:10px;color:var(--text3);">${l.method || 'Manual'}</div></div>
-        <div style="font-size:10px;color:var(--text3);font-weight:600;">${l.time}</div>
+        <div style="flex:1;"><strong style="font-size:12px;">${KQU.esc(l.nama)}</strong><div style="font-size:10px;color:var(--text3);">${KQU.esc(l.method || 'Manual')}</div></div>
+        <div style="font-size:10px;color:var(--text3);font-weight:600;">${KQU.esc(l.time)}</div>
       </div>`).join('');
   }
 
@@ -2072,8 +2124,8 @@ const stBadge = r.claimed
               ${TIMELINE.map(t => `
                 <div style="text-align:center;background:${t.status==='done'?'rgba(200,146,42,0.1)':t.status==='active'?'rgba(232,184,75,0.07)':'var(--bg3)'};border:1px solid ${t.status==='done'?'rgba(200,146,42,0.2)':t.status==='active'?'rgba(232,184,75,0.15)':'var(--border)'};border-radius:10px;padding:10px 4px;">
                   <div style="font-size:18px;margin-bottom:4px;">${t.status==='done'?'\u2705':t.icon}</div>
-                  <div style="font-size:10px;font-weight:700;color:${t.status==='pending'?'var(--text3)':'var(--text)'};">${t.label}</div>
-                  <div style="font-size:9px;font-weight:700;margin-top:3px;color:${t.status==='done'?'var(--gold2)':t.status==='active'?'var(--amber)':'var(--text3)'};">${t.time}</div>
+                  <div style="font-size:10px;font-weight:700;color:${t.status==='pending'?'var(--text3)':'var(--text)'};">${KQU.esc(t.label)}</div>
+                  <div style="font-size:9px;font-weight:700;margin-top:3px;color:${t.status==='done'?'var(--gold2)':t.status==='active'?'var(--amber)':'var(--text3)'};">${KQU.esc(t.time)}</div>
                 </div>`).join('')}
             </div>
           </div>
@@ -2116,7 +2168,7 @@ const stBadge = r.claimed
                     <div style="font-size:12px;font-weight:700;color:var(--gold2);margin-bottom:6px;">${stat.tahun}</div>
                     <svg width="${svgW}" height="${H}" viewBox="0 0 ${svgW} ${H}">${bars}</svg>
                     <div style="font-size:10px;color:var(--text3);margin-top:3px;">Total: <strong>${stat.total}</strong> ekor</div>
-                    <button onclick="downloadHewanTahunanExcel('${stat.tahun}')" title="Download data ${stat.tahun}"
+                    <button onclick="downloadHewanTahunanExcel(${KQU.js(stat.tahun)})" title="Download data ${stat.tahun}"
                       style="margin-top:5px;padding:3px 8px;font-size:10px;font-weight:600;border:1px solid var(--gold2);background:rgba(200,146,42,0.08);color:var(--gold2);border-radius:5px;cursor:pointer;">\u2193 ${stat.tahun}</button>
                   </div>`;
                 }).join('')}
@@ -2447,7 +2499,7 @@ async function submitMudhohi() {
       }, 800);
     } catch (err) {
       console.error('Logout error:', err);
-      alert(err.message || 'Logout gagal. Silakan refresh halaman dan coba lagi.');
+      toast(err.message || 'Logout gagal. Silakan refresh halaman dan coba lagi.', 'error');
     }
   }
   
@@ -2482,11 +2534,14 @@ async function submitMudhohi() {
   }
   window.handleFileSelect = handleFileSelect;
   
-  function readFileAsCSV(file) {
+  function readFileAsCSV(file, sudahCoba) {
       const ext = (file.name || '').split('.').pop().toLowerCase();
       const isExcel = ext === 'xlsx' || ext === 'xls';
       if (isExcel && typeof window.XLSX === 'undefined') {
-        toast('Library Excel belum siap. Coba lagi atau simpan file sebagai CSV UTF-8.', 'error');
+        if (sudahCoba) { toast('Library Excel belum siap. Simpan file sebagai CSV UTF-8.', 'error'); return; }
+        toast('Memuat library Excel…', 'info');
+        KQU.lib('xlsx').then(() => readFileAsCSV(file, true))
+          .catch(() => toast('Library Excel gagal dimuat. Periksa internet atau simpan file sebagai CSV UTF-8.', 'error'));
         return;
       }
       // If Excel file, read as array buffer and convert to CSV using SheetJS (xlsx)
@@ -2696,10 +2751,10 @@ function renderPenerimaPage() {
         <tbody>
           ${rows.slice(0, 25).map((r, i) => `<tr>
             <td style="color:var(--text3);font-size:11px;">${i + 1}</td>
-            <td><code style="font-size:10px;color:var(--blue);">${r.nkk}</code></td>
-            <td><strong>${r.nama}</strong></td>
-            <td style="font-size:12px;color:var(--text3);">${r.alamat || '—'}</td>
-            <td style="font-size:12px;color:var(--text3);">${r.notelp || '—'}</td>
+            <td><code style="font-size:10px;color:var(--blue);">${KQU.mask(r.nkk)}</code></td>
+            <td><strong>${KQU.esc(r.nama)}</strong></td>
+            <td style="font-size:12px;color:var(--text3);">${KQU.esc(r.alamat || '—')}</td>
+            <td style="font-size:12px;color:var(--text3);">${KQU.esc(r.notelp || '—')}</td>
           </tr>`).join('')}
           ${rows.length > 25 ? `<tr><td colspan="5" style="text-align:center;color:var(--text3);font-size:12px;">... +${rows.length - 25} baris</td></tr>` : ''}
         </tbody>
@@ -2785,13 +2840,13 @@ function renderPenerimaPage() {
     : false;
       return `<tr>
         <td style="color:var(--text3);font-size:11px;">${p._idx + 1}</td>
-        <td><code style="font-size:11px;color:var(--blue);">${p.nkk}</code></td>
-        <td><strong>${p.nama}</strong></td>
-        <td><span style="font-family:monospace;font-size:12px;font-weight:700;color:var(--gold2);">${p.qrCode || '—'}</span></td>
-        <td style="font-size:12px;color:var(--text3);">${p.alamat || '—'}</td>
-        <td style="font-size:12px;color:var(--text3);">${p.notelp || '—'}</td>
+        <td><code style="font-size:11px;color:var(--blue);">${KQU.mask(p.nkk)}</code></td>
+        <td><strong>${KQU.esc(p.nama)}</strong></td>
+        <td><span style="font-family:monospace;font-size:12px;font-weight:700;color:var(--gold2);">${KQU.esc(p.qrCode || '—')}</span></td>
+        <td style="font-size:12px;color:var(--text3);">${KQU.esc(p.alamat || '—')}</td>
+        <td style="font-size:12px;color:var(--text3);">${KQU.esc(p.notelp || '—')}</td>
         <td><span class="status-badge ${claimed ? 'status-done' : 'status-pending'}">${claimed ? '✓ Sudah ambil' : 'Belum ambil'}</span></td>
-        <td><button class="btn btn-danger btn-sm" onclick="deleteWarga('${p.nkk}', '${p.nama}')">Hapus</button></td>
+        <td><button class="btn btn-danger btn-sm" onclick="deleteWarga(${KQU.js(p.nkk)}, ${KQU.js(p.nama)})">Hapus</button></td>
       </tr>`;
     }).join('');
   }
@@ -2969,16 +3024,11 @@ function renderPenerimaPage() {
   updateBadgeTracking();
   refreshDistribusiSnapshot();
 
-  // ── Auto-refresh snapshot dari DB setiap 10 detik (realtime status download & scan)
-  setInterval(async () => {
-    await refreshDistribusiSnapshot();
-    await loadStokFromServer();
-    // Re-render tabel distribusi jika sedang aktif
-    if (document.getElementById('pg-distribusi')?.classList.contains('active') ||
-        document.getElementById('pg-tabel-distribusi')?.classList.contains('active')) {
-      renderDistribusiPage();
-    }
-  }, 10000);
+  // polling ringan: hanya saat tab terlihat, render hanya bila data berubah
+  KQU.poll(async () => {
+    await refreshDistribusiSnapshot(true);
+    await loadStokFromServer(true);
+  }, 20000);
 
   // ── Sync tracking timeline from server so admin reflects user state
   async function syncTrackingFromServer() {
@@ -2987,6 +3037,9 @@ function renderPenerimaPage() {
       if (!res.ok) return;
       const payload = await res.json().catch(() => ({}));
       const steps = payload.steps || [];
+      const sig = JSON.stringify(steps);
+      if (sig === lastTrackSig) return;
+      lastTrackSig = sig;
       // map server steps to TIMELINE by index
       steps.forEach((s, i) => {
         if (TIMELINE[i]) {
@@ -3003,9 +3056,9 @@ function renderPenerimaPage() {
     } catch (e) { console.warn('Gagal sinkron tracking dari server', e); }
   }
 
-  // Initial sync and periodic polling every 5s
+  // Sinkron awal, lalu berkala
   syncTrackingFromServer();
-  setInterval(syncTrackingFromServer, 5000);
+  KQU.poll(syncTrackingFromServer, 15000);
 
   // ─── SETTINGS ────────────────────────────────
   function formatDateIndo(dateStr) {
@@ -3083,7 +3136,7 @@ function deleteWarga(noKk, nama) {
         return;
     }
 
-    if (!confirm(`⚠️ Yakin ingin menghapus data warga?\n\nNama: ${nama || '-'}\nNo KK: ${noKk}\n\n⚠️ Data distribusi terkait juga akan dihapus!`)) {
+    if (!confirm(`⚠️ Yakin ingin menghapus data warga?\n\nNama: ${nama || '-'}\nNo KK: ${KQU.mask(noKk)}\n\n⚠️ Data distribusi terkait juga akan dihapus!`)) {
         return;
     }
 

@@ -214,20 +214,19 @@
     if (url.indexOf(API) === 0 && !(init && init._stokCrud)) {
       p.then(function (res) {
         return res.clone().json().then(function (j) {
-          if (j && j.data && j.data.riwayat) setTimeout(function () { setData(j.data); }, 30);
+          if (j && j.data && j.data.riwayat && editingId === null) setTimeout(function () { setData(j.data); }, 30);
         });
       }).catch(function () {});
     }
     return p;
   };
 
-  // segarkan tiap 8 dtk saat modal terbuka, 20 dtk di latar
+  // segarkan tiap 8 dtk saat modal terbuka (latar sudah ditangani admin.js)
   setInterval(function () {
     if (document.hidden) return;
     var m = document.getElementById('modal-tambah-stok');
     if (m && m.classList.contains('open') && editingId === null) refresh();
   }, 8000);
-  setInterval(function () { if (!document.hidden && editingId === null) refresh(); }, 20000);
 
   // saat modal dibuka
   var _open = window.openModalTambahStok;

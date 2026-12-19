@@ -219,6 +219,13 @@
       </div>
     </div>
     <div style="display:flex;align-items:center;gap:12px;">
+      <div style="position:relative;">
+        <button id="kq-bell" type="button" class="kq-bell" aria-label="Notifikasi" title="Notifikasi">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+          <span id="kq-bell-badge" class="kq-bell-badge" hidden>0</span>
+        </button>
+        <div id="kq-notif-panel" class="kq-notif" hidden role="dialog" aria-label="Notifikasi"></div>
+      </div>
       <div onclick="openModalTambahStok()" title="Klik untuk tambah atau kelola stok daging" style="cursor:pointer;background:rgba(200,146,42,0.12);border:1px solid rgba(200,146,42,0.3);padding:6px 14px;border-radius:20px;display:flex;align-items:center;gap:8px;transition:all .2s;">
         <span style="font-size:14px;">🥩</span>
         <span style="font-size:11px;color:var(--text3);text-transform:uppercase;font-weight:700;">Stok:</span>
@@ -1188,17 +1195,13 @@
 </div>
 
 <script src="{{ asset('js/warga-login.js') }}"></script>
-<script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
 <script>
-  if (typeof window.XLSX === 'undefined') {
-    const s = document.createElement('script');
-    s.src = 'https://unpkg.com/xlsx/dist/xlsx.full.min.js';
-    s.onload = () => console.info('SheetJS loaded fallback');
-    s.onerror = () => console.warn('SheetJS CDN gagal dimuat; .xlsx mungkin tidak bisa diproses.');
-    document.head.appendChild(s);
-  }
+  // library besar dimuat saat dipakai (lihat KQU.lib di admin.js)
+  window.KQ_LIBS = {
+    xlsx: ['https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js', 'https://unpkg.com/xlsx/dist/xlsx.full.min.js'],
+    qr: ['https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js'],
+  };
 </script>
-<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 <script src="{{ asset('js/kq-dialog.js') }}?v={{ filemtime(public_path('js/kq-dialog.js')) }}"></script>
 <script src="{{ asset('js/admin.js') }}?v={{ filemtime(public_path('js/admin.js')) }}"></script>
 
@@ -1405,6 +1408,8 @@ document.addEventListener('DOMContentLoaded', function() {
 
 <script src="{{ asset('js/rekap-tahunan.js') }}?v={{ filemtime(public_path('js/rekap-tahunan.js')) }}"></script>
 <script src="{{ asset('js/stok-crud.js') }}?v={{ filemtime(public_path('js/stok-crud.js')) }}"></script>
+<script>window.KQ_NOTIF = { uid: {{ (int) ($me->id ?? 0) }}, super: {{ $isSuper ? 'true' : 'false' }} };</script>
+<script src="{{ asset('js/notifikasi.js') }}?v={{ filemtime(public_path('js/notifikasi.js')) }}"></script>
 <!-- Akun, logout, dan Kelola Admin -->
 <script>
 (function () {

@@ -112,8 +112,6 @@
   var REKAP_DATA = [];
   var REKAP_SEL = null;
   var MODE_UJI = false;
-  var AUDIT_LIMIT = 20;
-  var AUDIT_ID = null;
 
   if (window.PAGE_TITLES) {
     window.PAGE_TITLES.rekap = ['Rekap & Statistik', 'Ringkasan pelaksanaan kurban per periode'];
@@ -301,7 +299,6 @@
     if (!REKAP_SEL || !REKAP_DATA.some(function (p) { return p.tahun === REKAP_SEL; })) REKAP_SEL = aktif.tahun;
     var sel = REKAP_DATA.filter(function (p) { return p.tahun === REKAP_SEL; })[0];
 
-    AUDIT_ID = sel.id;
     var sub = document.querySelector('#pg-rekap > div:first-child > div:nth-child(2)');
     if (sub) sub.textContent = 'Ringkasan pelaksanaan kurban ' + (sel.hijriah || sel.tahun);
 
@@ -402,81 +399,14 @@
         '<div class="card"><div class="card-header"><div class="card-title">\uD83D\uDCCD Status Proses Kurban</div></div><div class="card-body">' + tracking + '</div></div>' +
       '</div>' +
 
-      grafHewan + grafMudhohi + grafPenerima +
-
-      '<div class="card"><div class="card-header"><div>' +
-        '<div class="card-title">\uD83D\uDD52 Riwayat Perubahan Data</div>' +
-        '<div style="font-size:11px;color:var(--text3);margin-top:2px;">Tercatat otomatis. Tidak bisa diubah atau dihapus.</div></div></div>' +
-        '<div id="audit-list" style="max-height:320px;overflow-y:auto;"><div class="empty-state" style="padding:20px;">Memuat riwayat\u2026</div></div></div>';
+      grafHewan + grafMudhohi + grafPenerima;
 
     bindTrendPointInteractions(el);
-    muatAudit();
   }
-
-  // riwayat perubahan
-  var AKSI = {
-    tambah_hewan: 'Tambah hewan',
-    hapus_hewan: 'Hapus hewan',
-    hapus_warga: 'Hapus penerima',
-    hapus_semua_penerima: 'Hapus semua penerima',
-    impor_penerima: 'Impor penerima',
-    mulai_periode: 'Mulai periode baru',
-    ubah_periode: 'Ubah periode'
-  };
-
-  function ringkas(a) {
-    var l = a.lama || {}, b = a.baru || {};
-    if (a.aksi === 'hapus_warga' && l.nama_kk) return 'Penerima ' + l.nama_kk + ' (KK ' + (a.data_id || '') + ')';
-    if (a.aksi === 'hapus_hewan' && l.jenis) return 'Hewan #' + (a.data_id || '') + ' (' + l.jenis + ')';
-    if (a.aksi === 'tambah_hewan' && b.jenis) return 'Hewan #' + (a.data_id || '') + ' (' + b.jenis + ')';
-    if (a.aksi === 'mulai_periode' && b.tahun) return 'Periode ' + b.tahun + (b.hijriah ? ' (' + b.hijriah + ')' : '');
-    if (a.aksi === 'ubah_periode' && b.tahun) return (l.tahun || '') + ' \u2192 ' + b.tahun + (b.hijriah ? ' (' + b.hijriah + ')' : '');
-    if (a.aksi === 'impor_penerima') return (b.baru || 0) + ' baru, ' + (b.diperbarui || 0) + ' diperbarui' + (b.mode === 'replace' ? ' (ganti seluruh daftar)' : '');
-    if (a.aksi === 'hapus_semua_penerima') return (b.distribusi_terhapus || 0) + ' data penerima';
-    return '';
-  }
-
-  async function muatAudit() {
-    var box = document.getElementById('audit-list');
-    if (!box) return;
-    try {
-      var j = await getJson('/admin/api/audit-log?limit=' + AUDIT_LIMIT + (AUDIT_ID ? '&periode=' + encodeURIComponent(AUDIT_ID) : ''));
-      var rows = (j && j.data) || [];
-      if (!rows.length) {
-        box.innerHTML = '<div class="empty-state" style="padding:20px;">Belum ada perubahan tercatat.</div>';
-        return;
-      }
-      box.innerHTML = rows.map(function (a) {
-        var waktu = String(a.created_at || '').replace('T', ' ').slice(0, 19);
-        var detail = ringkas(a);
-        return '<div style="padding:10px 16px;border-bottom:1px solid var(--border);">' +
-          '<div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;">' +
-            '<strong style="font-size:12px;">' + esc(AKSI[a.aksi] || a.aksi) + '</strong>' +
-            '<span style="font-size:11px;color:var(--text3);">' + esc(waktu) + '</span></div>' +
-          '<div style="font-size:11px;color:var(--text3);margin-top:2px;">oleh <b style="color:var(--text2);">' + esc(a.aktor) + '</b>' +
-            (detail ? ' \u00B7 ' + esc(detail) : '') + '</div>' +
-          (a.alasan ? '<div style="font-size:11px;color:var(--gold2);margin-top:2px;">Alasan: ' + esc(a.alasan) + '</div>' : '') +
-          '</div>';
-      }).join('') +
-        (j.has_more
-          ? '<div style="padding:12px;text-align:center;"><button onclick="rekapAuditMore()" style="padding:6px 14px;font-size:12px;font-weight:700;border:1px solid var(--border2);background:var(--bg3);color:var(--text2);border-radius:8px;cursor:pointer;">Muat lebih banyak (' + (j.total - rows.length) + ' lagi)</button></div>'
-          : '');
-    } catch (e) {
-      box.innerHTML = '<div class="empty-state" style="padding:20px;">Gagal memuat riwayat.</div>';
-    }
-  }
-
-  window.rekapAuditMore = function () { AUDIT_LIMIT += 20; muatAudit(); };
-
-  setInterval(function () {
-    var pg = document.getElementById('pg-rekap');
-    if (pg && pg.classList.contains('active')) muatAudit();
-  }, 10000);
 
   // aksi halaman rekap
   window.rekapPilihPeriode = function (tahun) {
     REKAP_SEL = tahun;
-    AUDIT_LIMIT = 20;
     renderRekap();
   };
 
@@ -658,7 +588,7 @@
   };
 
 
-  // cek perubahan tiap 5 dtk (dilewati saat kursor di titik)
+  // cek perubahan tiap 15 dtk (dilewati saat kursor di titik)
   setInterval(async function () {
     var pg = document.getElementById('pg-rekap');
     if (!pg || !pg.classList.contains('active') || document.hidden) return;
@@ -669,7 +599,7 @@
       var sig = JSON.stringify((j && j.data) || []);
       if (sig !== lastSig) renderRekap();
     } catch (e) { /* abaikan, coba lagi di siklus berikut */ }
-  }, 5000);
+  }, 15000);
 
   // segarkan langsung setelah admin menyimpan/menghapus
   var _refreshTimer = null;

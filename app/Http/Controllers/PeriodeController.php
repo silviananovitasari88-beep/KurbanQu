@@ -292,38 +292,22 @@ class PeriodeController extends Controller
         try {
             $periodeId = $request->query('periode', $this->periodeAktifId());
 
-            $kkPeriode = DB::table('distribusi')
-                ->where('periode_id', $periodeId)
-                ->whereNotNull('warga_no_kk')
-                ->select('warga_no_kk');
+            // satu query: warga + status distribusi periode ini
+            $rows = DB::table('distribusi as d')
+                ->join('warga as w', 'w.no_kk', '=', 'd.warga_no_kk')
+                ->where('d.periode_id', $periodeId)
+                ->orderBy('w.id_penerima')
+                ->get(['w.no_kk', 'w.nama_kk', 'w.alamat', 'w.no_telp', 'w.id_penerima', 'd.st_pengambilan']);
 
-            $warga = DB::table('warga')
-                ->whereIn('no_kk', $kkPeriode)
-                ->select('no_kk', 'nama_kk', 'alamat', 'no_telp', 'id_penerima', 'QR_id_qr')
-                ->orderBy('id_penerima', 'asc')
-                ->get();
-
-            $result = $warga->map(function ($item) use ($periodeId) {
-                $dist = DB::table('distribusi')
-                    ->where('warga_no_kk', $item->no_kk)
-                    ->where('periode_id', $periodeId)
-                    ->first();
-
-                $status = 'BELUM AMBIL';
-                if ($dist && in_array($dist->st_pengambilan, ['diambil', 'selesai'], true)) {
-                    $status = 'SUDAH AMBIL';
-                }
-
-                return [
-                    'no_kk'       => $item->no_kk,
-                    'nama_kk'     => $item->nama_kk ?? '-',
-                    'alamat'      => $item->alamat ?? '-',
-                    'no_telp'     => $item->no_telp ?? '-',
-                    'id_penerima' => $item->id_penerima,
-                    'qr_code'     => 'P' . str_pad($item->id_penerima ?? 0, 5, '0', STR_PAD_LEFT),
-                    'status'      => $status,
-                ];
-            });
+            $result = $rows->map(fn ($r) => [
+                'no_kk'       => $r->no_kk,
+                'nama_kk'     => $r->nama_kk ?? '-',
+                'alamat'      => $r->alamat ?? '-',
+                'no_telp'     => $r->no_telp ?? '-',
+                'id_penerima' => $r->id_penerima,
+                'qr_code'     => 'P' . str_pad($r->id_penerima ?? 0, 5, '0', STR_PAD_LEFT),
+                'status'      => in_array($r->st_pengambilan, ['diambil', 'selesai'], true) ? 'SUDAH AMBIL' : 'BELUM AMBIL',
+            ]);
 
             return response()->json([
                 'success' => true,
@@ -552,38 +536,45 @@ class PeriodeController extends Controller
 
     public function rekapTahunan(): JsonResponse
     {
-        $data = PeriodeKurban::orderBy('tahun')->get()->map(function ($p) {
-            $jenis = DB::table('hewan')
-                ->where('periode_id', $p->id)
-                ->pluck('jenis')
-                ->map(fn ($j) => strtolower((string) $j));
+        // tiga query berkelompok untuk semua periode (bukan per periode)
+        $hewan = DB::table('hewan')
+            ->selectRaw('periode_id, LOWER(jenis) as jenis, COUNT(*) as n')
+            ->groupBy('periode_id', DB::raw('LOWER(jenis)'))
+            ->get()
+            ->groupBy('periode_id');
 
-            $mudhohiSapi = DB::table('mudhohi')
-                ->join('hewan', 'hewan.id_hewan', '=', 'mudhohi.hewan_id_hewan')
-                ->where('hewan.periode_id', $p->id)
-                ->whereRaw('LOWER(hewan.jenis) = ?', ['sapi'])
-                ->count();
+        $mudhohiSapi = DB::table('mudhohi')
+            ->join('hewan', 'hewan.id_hewan', '=', 'mudhohi.hewan_id_hewan')
+            ->whereRaw('LOWER(hewan.jenis) = ?', ['sapi'])
+            ->selectRaw('hewan.periode_id as pid, COUNT(*) as n')
+            ->groupBy('hewan.periode_id')
+            ->pluck('n', 'pid');
 
-            $penerima = DB::table('distribusi')->where('periode_id', $p->id)->count();
-            $diambil  = DB::table('distribusi')
-                ->where('periode_id', $p->id)
-                ->whereIn('st_pengambilan', ['selesai', 'diambil'])
-                ->count();
+        $dist = DB::table('distribusi')
+            ->selectRaw("periode_id, COUNT(*) as total, SUM(st_pengambilan IN ('selesai','diambil')) as diambil")
+            ->groupBy('periode_id')
+            ->get()
+            ->keyBy('periode_id');
+
+        $data = PeriodeKurban::orderBy('tahun')->get()->map(function ($per) use ($hewan, $mudhohiSapi, $dist) {
+            $n = fn (string $j) => (int) optional(($hewan[$per->id] ?? collect())->firstWhere('jenis', $j))->n;
+            $sapi = $n('sapi');
+            $kambing = $n('kambing');
+            $domba = $n('domba');
+            $d = $dist[$per->id] ?? null;
 
             return [
-                'id'          => $p->id,
-                'tahun'       => (string) $p->tahun,
-                'hijriah'     => $p->hijriah,
-                'aktif'       => (bool) $p->is_aktif,
-                'sapi'        => $jenis->filter(fn ($j) => $j === 'sapi')->count(),
-                'kambing'     => $jenis->filter(fn ($j) => $j === 'kambing')->count(),
-                'domba'       => $jenis->filter(fn ($j) => $j === 'domba')->count(),
-                'mudhohi'     => $mudhohiSapi
-                    + $jenis->filter(fn ($j) => $j === 'kambing')->count()
-                    + $jenis->filter(fn ($j) => $j === 'domba')->count(),
-                'total_hewan' => $jenis->count(),
-                'penerima'    => $penerima,
-                'diambil'     => $diambil,
+                'id'          => $per->id,
+                'tahun'       => (string) $per->tahun,
+                'hijriah'     => $per->hijriah,
+                'aktif'       => (bool) $per->is_aktif,
+                'sapi'        => $sapi,
+                'kambing'     => $kambing,
+                'domba'       => $domba,
+                'mudhohi'     => (int) ($mudhohiSapi[$per->id] ?? 0) + $kambing + $domba,
+                'total_hewan' => (int) ($hewan[$per->id] ?? collect())->sum('n'),
+                'penerima'    => (int) ($d->total ?? 0),
+                'diambil'     => (int) ($d->diambil ?? 0),
             ];
         })->values();
 
@@ -681,33 +672,81 @@ class PeriodeController extends Controller
         ]);
     }
 
-    // riwayat perubahan
+    // notifikasi aktivitas (dari audit_log)
 
+    private const KATEGORI_AUDIT = [
+        'hewan'    => ['tambah_hewan', 'hapus_hewan', 'tambah_mudhohi', 'hapus_mudhohi'],
+        'penerima' => ['hapus_warga', 'hapus_semua_penerima', 'impor_penerima', 'distribusi_manual', 'batal_distribusi', 'scan_distribusi'],
+        'tracking' => ['ubah_tracking', 'reset_tracking'],
+        'rekap'    => ['mulai_periode', 'ubah_periode', 'hapus_periode', 'reset_uji'],
+    ];
+
+    // ringkasan perubahan tanpa data pribadi (tanpa No KK, alamat, telepon)
+    private function ringkasAudit(object $r): string
+    {
+        $l = $r->lama ? (json_decode($r->lama, true) ?: []) : [];
+        $b = $r->baru ? (json_decode($r->baru, true) ?: []) : [];
+
+        return (string) ($b['ringkas'] ?? $l['ringkas'] ?? match ($r->aksi) {
+            'hapus_warga'          => $l['nama_kk'] ?? '',
+            'hapus_hewan'          => isset($l['jenis']) ? "{$l['jenis']} #{$r->data_id}" : '',
+            'tambah_hewan'         => isset($b['jenis']) ? "{$b['jenis']} #{$r->data_id}" : '',
+            'tambah_mudhohi'       => $b['nama'] ?? '',
+            'hapus_mudhohi'        => $l['nama'] ?? '',
+            'mulai_periode'        => isset($b['tahun']) ? 'Periode ' . $b['tahun'] : '',
+            'ubah_periode'         => isset($b['tahun']) ? ($l['tahun'] ?? '') . ' → ' . $b['tahun'] : '',
+            'impor_penerima'       => ($b['baru'] ?? 0) . ' baru, ' . ($b['diperbarui'] ?? 0) . ' diperbarui',
+            'hapus_semua_penerima' => ($b['distribusi_terhapus'] ?? 0) . ' data penerima',
+            default                => '',
+        });
+    }
+
+    // GET /admin/api/audit-log?kategori=&limit=&before=&after=
     public function daftarAudit(Request $request): JsonResponse
     {
-        $limit     = max(1, min(200, (int) $request->query('limit', 20)));
-        $periodeId = $request->query('periode');
+        $limit    = max(1, min(50, (int) $request->query('limit', 20)));
+        $kategori = (string) $request->query('kategori', 'semua');
+        $isSuper  = auth()->user()?->role === 'super_admin';
 
         $q = DB::table('audit_log');
-        if ($periodeId !== null && $periodeId !== '') {
-            $q->where('periode_id', (int) $periodeId);
+        if ($kategori === 'akun') {
+            if (!$isSuper) {
+                return response()->json(['success' => false, 'message' => 'Hanya superadmin.'], 403);
+            }
+            $q->where('tabel', 'users');
+        } elseif (isset(self::KATEGORI_AUDIT[$kategori])) {
+            $q->whereIn('aksi', self::KATEGORI_AUDIT[$kategori]);
+        } else {
+            $q->where(fn ($w) => $w->whereNull('tabel')->orWhere('tabel', '!=', 'users'));
         }
-        $total = (clone $q)->count();
 
-        $rows = $q->orderByDesc('id')
-            ->limit($limit)
-            ->get()
-            ->map(function ($r) {
-                $r->lama = $r->lama ? json_decode($r->lama, true) : null;
-                $r->baru = $r->baru ? json_decode($r->baru, true) : null;
-                return $r;
-            });
+        $terbaru = (int) (clone $q)->max('id');
+        $belum   = $request->has('after')
+            ? (clone $q)->where('id', '>', (int) $request->query('after'))->count()
+            : null;
+
+        if ($request->filled('before')) {
+            $q->where('id', '<', (int) $request->query('before'));
+        }
+
+        $rows = $q->orderByDesc('id')->limit($limit + 1)->get();
+        $ada  = $rows->count() > $limit;
+
+        $data = $rows->take($limit)->map(fn ($r) => [
+            'id'         => $r->id,
+            'aksi'       => $r->aksi,
+            'aktor'      => $r->aktor,
+            'detail'     => $this->ringkasAudit($r),
+            'alasan'     => $r->alasan,
+            'created_at' => $r->created_at ? \Illuminate\Support\Carbon::parse($r->created_at)->toIso8601String() : null,
+        ])->values();
 
         return response()->json([
-            'success'  => true,
-            'data'     => $rows,
-            'total'    => $total,
-            'has_more' => $total > $rows->count(),
+            'success'      => true,
+            'data'         => $data,
+            'has_more'     => $ada,
+            'terbaru_id'   => $terbaru,
+            'belum_dibaca' => $belum,
         ]);
     }
 

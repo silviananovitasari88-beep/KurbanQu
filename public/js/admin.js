@@ -90,7 +90,7 @@ const TIMELINE = [
         cacat: h.cacat,
         cacat_ket: h.cacat === 'Cacat' ? 'Ada cacat' : '',
         st_syariat: h.st_syariat ? 'Sah' : 'Tidak Sah',
-        berat: '—',
+        berat: h.berat || '—',
       }));
     }
   } catch (e) { console.warn('Gagal load hewan dari server', e); }
@@ -710,9 +710,8 @@ async function loadMudhohiFromServer() {
     return getAllMudhohi().find(m => String(m.id_mudhohi) === String(idMudhohi));
   }
   function animalStatus(a) {
-    const doneIdx = TIMELINE.findIndex(t => t.status === 'active');
-    if (doneIdx >= 4) return 'done';
-    if (doneIdx >= 2) return 'active';
+    if (TIMELINE.every(t => t.status === 'done')) return 'done';
+    if (TIMELINE.some(t => t.status !== 'pending')) return 'active';
     return 'pending';
   }
   function nowTime() {
@@ -890,8 +889,7 @@ function nowDateTime() {
     if (!list.length) { tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state"><div class="empty-ico">🐾</div>Tidak ada data</div></td></tr>`; return; }
     const st = animalStatus();
     tbody.innerHTML = list.map(a => {
-      const done_idx = TIMELINE.findIndex(t => t.status === 'active');
-      const status = done_idx >= 4 ? 'done' : done_idx >= 2 ? 'active' : 'pending';
+      const status = st;
       return `<tr>
         <td><strong>#${a.id_hewan}</strong></td>
         <td><div style="display:flex;align-items:center;gap:10px;">

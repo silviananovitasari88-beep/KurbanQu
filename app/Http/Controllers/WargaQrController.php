@@ -2,11 +2,100 @@
 
 namespace App\Http\Controllers;
 
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\RateLimiter;
 
 class WargaQrController extends Controller
 {
+    // Yang dihitung hanya percobaan gagal. Batas per IP longgar karena warga berbagi wifi masjid.
+    private const GAGAL_PER_KK = 5;
+    private const GAGAL_PER_IP = 40;
+    private const JEDA_DETIK   = 900;
+
+    // Nomor antrian terakhir di periode aktif saja, jadi tiap periode mulai lagi dari 1.
+    // Baris periode dikunci supaya dua warga yang login bersamaan tidak dapat nomor sama.
+    private function antrianTerakhir(): int
+    {
+        $periodeId = DB::table('periode_kurban')->where('is_aktif', true)->lockForUpdate()->value('id');
+
+        return (int) DB::table('distribusi as d')
+            ->join('qr as q', 'q.id_qr', '=', 'd.QR_id_qr')
+            ->where('d.periode_id', $periodeId)
+            ->max('q.no_antrian');
+    }
+
+    private function periodeAktifId()
+    {
+        return DB::table('periode_kurban')->where('is_aktif', true)->value('id');
+    }
+
+    // Warga yang hanya ada di arsip tahun lalu tidak boleh ambil di periode ini
+    private function belumTerdaftar(string $nkk): ?JsonResponse
+    {
+        $baris = DB::table('distribusi')->where('warga_no_kk', $nkk)->pluck('periode_id');
+        if ($baris->isEmpty() || $baris->contains($this->periodeAktifId())) {
+            return null;
+        }
+        return response()->json([
+            'success' => false,
+            'message' => 'Anda belum terdaftar sebagai penerima di periode ini. Hubungi panitia.',
+        ], 403);
+    }
+
+    // Perkiraan jam = sekarang + 15 menit x (antrian di depan yang belum ambil + 1).
+    // Dihitung sekali per QR lalu disimpan, supaya jamnya tidak mundur tiap halaman dibuka.
+    private function perkiraanJam($idQr): ?string
+    {
+        $siap = DB::table('tracking_steps')->where('urutan', 5)->where('status', 'done')->value('time');
+        if (!$siap || !$idQr) {
+            return null;
+        }
+
+        return Cache::remember('perkiraan-jam:' . $idQr . ':' . md5($siap), 43200, function () use ($idQr) {
+            $no = (int) DB::table('qr')->where('id_qr', $idQr)->value('no_antrian');
+            $diDepan = DB::table('distribusi as d')
+                ->join('qr as q', 'q.id_qr', '=', 'd.QR_id_qr')
+                ->where('d.periode_id', $this->periodeAktifId())
+                ->where('q.no_antrian', '<', $no)
+                ->whereNotIn('d.st_pengambilan', ['selesai', 'diambil'])
+                ->count();
+
+            return now()->addMinutes(15 * ($diDepan + 1))->format('H:i') . ' WIB (perkiraan)';
+        });
+    }
+
+    private function kunciGagal(Request $request, string $nkk): array
+    {
+        return [
+            'warga-gagal-kk:' . $request->ip() . '|' . $nkk => self::GAGAL_PER_KK,
+            'warga-gagal-ip:' . $request->ip()              => self::GAGAL_PER_IP,
+        ];
+    }
+
+    private function terlaluSeringGagal(Request $request, string $nkk): ?JsonResponse
+    {
+        foreach ($this->kunciGagal($request, $nkk) as $kunci => $batas) {
+            if (RateLimiter::tooManyAttempts($kunci, $batas)) {
+                $menit = max(1, (int) ceil(RateLimiter::availableIn($kunci) / 60));
+                return response()->json([
+                    'success' => false,
+                    'message' => "Terlalu banyak percobaan gagal. Coba lagi {$menit} menit lagi atau hubungi panitia.",
+                ], 429);
+            }
+        }
+        return null;
+    }
+
+    private function catatGagal(Request $request, string $nkk): void
+    {
+        foreach (array_keys($this->kunciGagal($request, $nkk)) as $kunci) {
+            RateLimiter::hit($kunci, self::JEDA_DETIK);
+        }
+    }
+
     /**
      * Download QR Code sebagai PNG untuk warga penerima.
      * POST /warga/download-qr
@@ -23,6 +112,10 @@ class WargaQrController extends Controller
         $nama           = trim($data['nama']);
         $normalizedNama = strtolower(preg_replace('/\s+/', ' ', $nama));
 
+        if ($tolak = $this->terlaluSeringGagal($request, $nkk)) {
+            return $tolak;
+        }
+
         // ── 2. Cari warga di database ────────────────────────────────────────
         $warga = DB::table('warga')
             ->where('no_kk', $nkk)
@@ -33,16 +126,22 @@ class WargaQrController extends Controller
        // ✅ GANTI bagian update & insert fallback di method download()
 
 if ($warga) {
-    $updated = DB::table('distribusi')
+    if ($tolak = $this->belumTerdaftar((string) $warga->no_kk)) {
+        return $tolak;
+    }
+
+    DB::table('distribusi')
         ->where('warga_no_kk', $warga->no_kk)
+        ->where('periode_id', $this->periodeAktifId())
         ->update([
             'login'        => 'sudah_login',      // ← kolom yang dibaca admin
             'dowload_qr'   => 'sudah_login',
             'status_login' => 'Sudah Login',
         ]);
 
-    // Hanya insert jika memang belum ada (seharusnya sudah ada setelah fix Bug 1)
-    if ((int) $updated === 0) {
+    // Hanya insert jika memang belum ada (login ulang tidak boleh membuat baris dobel)
+    $adaDistribusi = DB::table('distribusi')->where('warga_no_kk', $warga->no_kk)->exists();
+    if (!$adaDistribusi) {
         DB::table('distribusi')->insert([
             'warga_no_kk'    => $warga->no_kk,
             'st_pengambilan' => 'pending',
@@ -58,6 +157,9 @@ if ($warga) {
 
 
         // ── 3. Guard: warga harus ada ────────────────────────────────────────
+        if (!$warga) {
+            $this->catatGagal($request, $nkk);
+        }
         if (!$warga || empty($warga->id_penerima)) {
             return response()->json([
                 'success' => false,
@@ -91,8 +193,7 @@ if ($warga) {
         if (empty($warga->QR_id_qr)) {
             DB::transaction(function () use ($warga, &$noAntrian, &$qrData) {
                 // Ambil nomor antrian terakhir
-                $row = DB::table('qr')->select(DB::raw('MAX(no_antrian) as m'))->lockForUpdate()->first();
-                $max = (int) ($row->m ?? 0);
+                $max = $this->antrianTerakhir();
                 $noAntrian = $max + 1;
 
                 // Insert ke tabel QR
@@ -107,15 +208,14 @@ if ($warga) {
                 DB::table('warga')->where('no_kk', $warga->no_kk)->update(['QR_id_qr' => $idQr]);
 
                 // Update Distribusi
-                DB::table('distribusi')->where('warga_no_kk', $warga->no_kk)->update(['QR_id_qr' => $idQr]);
+                DB::table('distribusi')->where('warga_no_kk', $warga->no_kk)->where('periode_id', $this->periodeAktifId())->update(['QR_id_qr' => $idQr]);
 
                 $qrData = DB::table('qr')->where('id_qr', $idQr)->first();
             });
         } elseif (empty($noAntrian)) {
             // Kasus edge case: punya QR_id_qr tapi no_antrian kosong
             DB::transaction(function () use ($warga, &$noAntrian) {
-                $row = DB::table('qr')->select(DB::raw('MAX(no_antrian) as m'))->lockForUpdate()->first();
-                $max = (int) ($row->m ?? 0);
+                $max = $this->antrianTerakhir();
                 $next = $max + 1;
                 DB::table('qr')->where('id_qr', $warga->QR_id_qr)->update(['no_antrian' => $next]);
                 $noAntrian = $next;
@@ -166,23 +266,7 @@ if ($warga) {
                 // Belum hari H — warga login H-1 atau H-2
                 $jamPengambilan = 'Dikonfirmasi Hari H';
             } else {
-                // ✅ FIX: Ambil jam REAL saat step "Siap Diambil" (urutan 5) selesai
-                //    Formatnya "HH:MM WIB" dari TrackingController@updateStep,
-                //    diekstrak pakai regex biar aman dari format apapun.
-                $stepSiapDiambil = DB::table('tracking_steps')
-                    ->where('urutan', 5)
-                    ->where('status', 'done')
-                    ->first();
-
-                if ($stepSiapDiambil && $stepSiapDiambil->time && preg_match('/(\d{1,2}):(\d{2})/', $stepSiapDiambil->time, $m)) {
-                    $baseMinutes    = ((int) $m[1]) * 60 + (int) $m[2];
-                    $estimasiMenit  = $baseMinutes + (($noAntrian - 1) * (int) $durSesi);
-                    $jamH           = intdiv($estimasiMenit, 60) % 24;
-                    $jamM           = $estimasiMenit % 60;
-                    $jamPengambilan = sprintf('%02d:%02d WIB (perkiraan)', $jamH, $jamM);
-                } else {
-                    $jamPengambilan = 'Menunggu proses kurban selesai';
-                }
+                $jamPengambilan = $this->perkiraanJam($qrData->id_qr ?? null) ?? 'Menunggu proses kurban selesai';
             }
         } else {
             // Format dari DB
@@ -257,7 +341,9 @@ DB::table('warga')
         $qrY = 64;
 
         $safeNama    = htmlspecialchars($nama,           ENT_QUOTES, 'UTF-8');
-        $safeNkk     = htmlspecialchars($nkk,            ENT_QUOTES, 'UTF-8');
+        // kartu bisa tersebar, jadi No KK cukup 4 digit terakhir
+        $samarNkk    = str_repeat('*', max(0, strlen($nkk) - 4)) . substr($nkk, -4);
+        $safeNkk     = htmlspecialchars($samarNkk,       ENT_QUOTES, 'UTF-8');
         $safePayload = htmlspecialchars($qrPayload,      ENT_QUOTES, 'UTF-8');
         $safeLoc     = htmlspecialchars($locPengambilan, ENT_QUOTES, 'UTF-8');
         $safeJam     = htmlspecialchars($jamPengambilan, ENT_QUOTES, 'UTF-8');
@@ -435,21 +521,31 @@ SVG;
     $nkk  = preg_replace('/\D+/', '', $data['nkk']);
     $nama = strtolower(preg_replace('/\s+/', ' ', trim($data['nama'])));
 
+    if ($tolak = $this->terlaluSeringGagal($request, $nkk)) {
+        return $tolak;
+    }
+
     $warga = DB::table('warga')
         ->where('no_kk', $nkk)
         ->whereRaw('LOWER(TRIM(nama_kk)) = ?', [$nama])
         ->first();
 
     if (!$warga) {
+        $this->catatGagal($request, $nkk);
         return response()->json([
             'success' => false,
             'message' => 'Data tidak ditemukan. Pastikan No. KK dan Nama sesuai.',
         ], 404);
     }
 
-    // Update status login
-    $updated = DB::table('distribusi')
+    if ($tolak = $this->belumTerdaftar($nkk)) {
+        return $tolak;
+    }
+
+    // Update status login (periode aktif saja, arsip tidak disentuh)
+    DB::table('distribusi')
         ->where('warga_no_kk', $nkk)
+        ->where('periode_id', $this->periodeAktifId())
         ->update([
             'login'        => 'sudah_login',
             'dowload_qr'   => 'sudah_login',
@@ -457,7 +553,8 @@ SVG;
         ]);
 
     // Fallback jika baris distribusi belum ada
-    if ((int) $updated === 0) {
+    $adaDistribusi = DB::table('distribusi')->where('warga_no_kk', $nkk)->exists();
+    if (!$adaDistribusi) {
         DB::table('distribusi')->insert([
             'warga_no_kk'    => $nkk,
             'st_pengambilan' => 'pending',
@@ -474,8 +571,7 @@ SVG;
 
     if (empty($warga->QR_id_qr)) {
         DB::transaction(function () use ($warga, &$noAntrian, &$qrData, $nkk) {
-            $row = DB::table('qr')->select(DB::raw('MAX(no_antrian) as m'))->lockForUpdate()->first();
-            $max = (int) ($row->m ?? 0);
+            $max = $this->antrianTerakhir();
             $noAntrian = $max + 1;
             $idQr = DB::table('qr')->insertGetId([
                 'no_antrian'      => $noAntrian,
@@ -484,14 +580,13 @@ SVG;
                 'jam_pengambilan' => null,
             ]);
             DB::table('warga')->where('no_kk', $nkk)->update(['QR_id_qr' => $idQr]);
-            DB::table('distribusi')->where('warga_no_kk', $nkk)->update(['QR_id_qr' => $idQr]);
+            DB::table('distribusi')->where('warga_no_kk', $nkk)->where('periode_id', $this->periodeAktifId())->update(['QR_id_qr' => $idQr]);
             $qrData = DB::table('qr')->where('id_qr', $idQr)->first();
             $warga->QR_id_qr = $idQr;
         });
     } elseif (empty($noAntrian)) {
         DB::transaction(function () use ($warga, &$noAntrian) {
-            $row = DB::table('qr')->select(DB::raw('MAX(no_antrian) as m'))->lockForUpdate()->first();
-            $max = (int) ($row->m ?? 0);
+            $max = $this->antrianTerakhir();
             $next = $max + 1;
             DB::table('qr')->where('id_qr', $warga->QR_id_qr)->update(['no_antrian' => $next]);
             $noAntrian = $next;
@@ -511,6 +606,7 @@ SVG;
             'id_penerima'  => $idPenerima,
             'qrCode'       => $qrPayload,
             'no_antrian'   => $noAntrian ?? $idPenerima,
+            'perkiraan_jam' => $this->perkiraanJam($warga->QR_id_qr),
         ]
     ]);
 }
@@ -527,6 +623,7 @@ public function status(Request $request)
 
     $dist = DB::table('distribusi')
         ->where('warga_no_kk', $nkk)
+        ->where('periode_id', $this->periodeAktifId())
         ->first();
 
     if (!$dist) {
@@ -539,6 +636,7 @@ public function status(Request $request)
         'mtd_pengambilan' => $dist->mtd_pengambilan ?? null,
         'dowload_qr'      => $dist->dowload_qr ?? 'Belum',
         'updated_at'      => $dist->updated_at ?? null,
+        'perkiraan_jam'   => $this->perkiraanJam($dist->QR_id_qr),
     ]);
 }
 }

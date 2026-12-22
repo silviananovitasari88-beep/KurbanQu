@@ -141,13 +141,33 @@ class PeriodeController extends Controller
         return (int) $hapus;
     }
 
+    // pengunjung tanpa login hanya boleh melihat periode aktif
+    private function periodeDiminta(Request $request)
+    {
+        $aktif = $this->periodeAktifId();
+        return auth()->check() ? $request->query('periode', $aktif) : $aktif;
+    }
+
+    // buang kolom pribadi (No KK, NIK, telepon, alamat, email, id admin) untuk pengunjung tanpa login
+    private function untukPublik($rows)
+    {
+        if (auth()->check()) {
+            return $rows;
+        }
+        return $rows->map(fn ($r) => array_filter(
+            (array) $r,
+            fn ($kolom) => !preg_match('/kk|nik|telp|telepon|hp|wa$|alamat|email|admin/i', $kolom),
+            ARRAY_FILTER_USE_KEY
+        ));
+    }
+
     // hewan
 
     public function getHewan(Request $request): JsonResponse
     {
-        $periodeId = $request->query('periode', $this->periodeAktifId());
+        $periodeId = $this->periodeDiminta($request);
         $hewan = DB::table('hewan')->where('periode_id', $periodeId)->orderBy('id_hewan')->get();
-        return response()->json(['success' => true, 'data' => $hewan]);
+        return response()->json(['success' => true, 'data' => $this->untukPublik($hewan)]);
     }
 
     public function storeHewan(Request $request): JsonResponse
@@ -220,7 +240,7 @@ class PeriodeController extends Controller
 
     public function getMudhohi(Request $request): JsonResponse
     {
-        $periodeId = $request->query('periode', $this->periodeAktifId());
+        $periodeId = $this->periodeDiminta($request);
 
         $mudhohi = DB::table('mudhohi')
             ->join('hewan', 'hewan.id_hewan', '=', 'mudhohi.hewan_id_hewan')
@@ -229,7 +249,7 @@ class PeriodeController extends Controller
             ->orderBy('mudhohi.id_mudhohi')
             ->get();
 
-        return response()->json(['success' => true, 'data' => $mudhohi]);
+        return response()->json(['success' => true, 'data' => $this->untukPublik($mudhohi)]);
     }
 
     // distribusi & penerima

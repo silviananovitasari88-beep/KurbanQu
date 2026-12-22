@@ -90,7 +90,7 @@ const TIMELINE = [
         cacat: h.cacat,
         cacat_ket: h.cacat === 'Cacat' ? 'Ada cacat' : '',
         st_syariat: h.st_syariat ? 'Sah' : 'Tidak Sah',
-        berat: '—',
+        berat: h.berat || '—',
       }));
     }
   } catch (e) { console.warn('Gagal load hewan dari server', e); }
@@ -710,9 +710,8 @@ async function loadMudhohiFromServer() {
     return getAllMudhohi().find(m => String(m.id_mudhohi) === String(idMudhohi));
   }
   function animalStatus(a) {
-    const doneIdx = TIMELINE.findIndex(t => t.status === 'active');
-    if (doneIdx >= 4) return 'done';
-    if (doneIdx >= 2) return 'active';
+    if (TIMELINE.every(t => t.status === 'done')) return 'done';
+    if (TIMELINE.some(t => t.status !== 'pending')) return 'active';
     return 'pending';
   }
   function nowTime() {
@@ -890,8 +889,7 @@ function nowDateTime() {
     if (!list.length) { tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state"><div class="empty-ico">🐾</div>Tidak ada data</div></td></tr>`; return; }
     const st = animalStatus();
     tbody.innerHTML = list.map(a => {
-      const done_idx = TIMELINE.findIndex(t => t.status === 'active');
-      const status = done_idx >= 4 ? 'done' : done_idx >= 2 ? 'active' : 'pending';
+      const status = st;
       return `<tr>
         <td><strong>#${a.id_hewan}</strong></td>
         <td><div style="display:flex;align-items:center;gap:10px;">
@@ -1175,7 +1173,7 @@ function nowDateTime() {
   window.stopScanner = stopScanner;
 
   // Scan result ketika QR berhasil di-scan kamera
-  // Cari dulu di server (database), fallback ke localStorage
+  // Keabsahan QR hanya ditentukan server
   async function showScanResultByQR(qrCode) {
     const resultEl = document.getElementById('scan-result');
     if (!resultEl) return;
@@ -1201,31 +1199,6 @@ function nowDateTime() {
         return;
       }
 
-      // ── Fallback: cari di localStorage ──────────────────────────────
-      const penerimaLocal = loadPenerima();
-      const p = penerimaLocal.find(p =>
-        (p.qrCode || '').toUpperCase() === String(qrCode).toUpperCase()
-      );
-
-      if (p) {
-        const backend = getBackendDistribusiRow(p.nkk);
-        const claimed = backend
-          ? String(backend.st_pengambilan || '').toLowerCase() === 'selesai'
-          : penerimaClaimedSet.has(String(p.id_penerima));
-        const d = {
-          no_kk: p.nkk,
-          nama_kk: p.nama,
-          alamat: p.alamat || '-',
-          id_penerima: p.id_penerima,
-          id_stok: backend?.id_stok || null,
-          qr_code: p.qrCode,
-          no_antrian: p.id_penerima,
-          st_pengambilan: claimed ? 'selesai' : 'pending',
-        };
-        _renderScanFoundUI(resultEl, d, claimed);
-        return;
-      }
-
       // ── Tidak ditemukan sama sekali ──────────────────────────────────
       resultEl.innerHTML = `
         <div style="background:rgba(224,85,85,0.08);border:1px solid rgba(224,85,85,0.3);border-radius:14px;padding:20px;">
@@ -1233,7 +1206,7 @@ function nowDateTime() {
             <div style="font-size:36px;">❌</div>
             <div>
               <div style="font-size:17px;font-weight:700;color:var(--red);">QR Tidak Dikenali</div>
-              <div style="font-size:12px;color:var(--text3);margin-top:4px;">Kode: <code>${KQU.esc(qrCode)}</code> — tidak terdaftar sebagai penerima.</div>
+              <div style="font-size:12px;color:var(--text3);margin-top:4px;">${KQU.esc(payload.message || 'QR tidak terdaftar sebagai penerima.')}</div>
               <div style="font-size:11px;color:var(--text3);margin-top:6px;">Pastikan warga terdaftar di Daftar Penerima Kurban.</div>
             </div>
           </div>
@@ -2880,20 +2853,43 @@ function renderPenerimaPage() {
     openModal('modal-penerima');
   }
 
-  function submitPenerimaManual() {
+  async function submitPenerimaManual() {
     const nkk = document.getElementById('p-nkk').value.trim();
     const nama = document.getElementById('p-nama').value.trim();
     if (!nkk || !nama) { toast('No KK & Nama wajib diisi', 'error'); return; }
     if (normNkk(nkk).length < 10) { toast('No KK minimal 10 digit', 'error'); return; }
-    mergePenerimaRows([{
+    const row = {
       nkk,
       nama,
       alamat: document.getElementById('p-alamat').value.trim(),
       notelp: document.getElementById('p-telp').value.trim(),
-    }], 'append');
+    };
+
+    // simpan ke database dulu, supaya warga bisa login
+    try {
+      const res = await fetch('/simpan-penerima', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '',
+        },
+        body: JSON.stringify({ penerima: [row], mode: 'append' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success || data.data?.failed) {
+        throw new Error(data.data?.errors?.[0] || data.message || 'Gagal menyimpan penerima');
+      }
+    } catch (e) {
+      toast(e.message || 'Gagal koneksi ke server', 'error');
+      return;
+    }
+
+    mergePenerimaRows([row], 'append');
     confirmedPenerima = loadPenerima();
     closeModal('modal-penerima');
     renderPenerimaPage();
+    refreshDistribusiSnapshot();
     toast(nama + ' ditambahkan sebagai penerima', 'success');
   }
 

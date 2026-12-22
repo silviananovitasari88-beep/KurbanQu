@@ -84,7 +84,7 @@ Route::get('/api/mudhohi', [PeriodeController::class, 'getMudhohi']);
 
 // ---- API admin: wajib login dan akun aktif ----
 Route::middleware(['auth', 'aktif'])->group(function () {
-    Route::delete('/admin/api/warga/{noKk}', [PeriodeController::class, 'deleteWarga'])->name('admin.delete-warga');
+    Route::delete('/admin/api/warga', [PeriodeController::class, 'deleteWarga'])->name('admin.delete-warga');
     Route::get('/admin/api/penerima/list', [PeriodeController::class, 'getPenerimaList']);
     Route::post('/simpan-penerima', [PeriodeController::class, 'simpanPenerima']);
 

@@ -19,6 +19,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'aktif'       => \App\Http\Middleware\EnsureActive::class,
             'warga.sesi'  => \App\Http\Middleware\WargaSesi::class,
         ]);
+        $middleware->web(append: [\App\Http\Middleware\HeaderKeamanan::class]);
         $middleware->redirectGuestsTo('/login');
     })
     ->withSchedule(function (Schedule $schedule) {

@@ -177,6 +177,7 @@ const STORAGE_MUDHOHI = 'kurbanqu_mudhohi';
 
 let ANIMALS = { sapi: [], kambing: [], domba: [] };
 let currentFilter = 'kambing';
+let statusHewan = 'memuat'; // memuat | siap | gagal
 
 async function loadSharedAnimalData() {
   try {
@@ -239,6 +240,7 @@ async function loadSharedAnimalData() {
     });
 
     ANIMALS = grouped;
+    statusHewan = 'siap';
     // Debug: expose counts and sample jenis values to console for troubleshooting
     try {
       console.debug('Loaded ANIMALS counts', {
@@ -260,6 +262,8 @@ async function loadSharedAnimalData() {
     document.getElementById('cnt-sapi').textContent    = '0';
     document.getElementById('cnt-kambing').textContent = '0';
     document.getElementById('cnt-domba').textContent   = '0';
+    if (statusHewan === 'memuat') statusHewan = 'gagal';
+    renderAnimalList(currentFilter);
     return false;
   }
 }
@@ -339,7 +343,16 @@ function renderAnimalList(type) {
   }
   // Keep the chip counts in sync with what is currently displayed
   currentAnimalList = list;
-  if (!list.length) { inner.innerHTML = '<div style="padding:18px;text-align:center;color:#9a8060;font-size:13px;">⏳ Memuat data...</div>'; document.getElementById('see-more-btn').style.display='none'; return; }
+  if (!list.length) {
+    const pesan = {
+      memuat: '⏳ Memuat data...',
+      gagal: 'Gagal memuat data. Periksa koneksi Anda.',
+      siap: 'Tidak ada data ' + (type === 'all' ? 'hewan' : type),
+    }[statusHewan];
+    inner.innerHTML = `<div style="padding:18px;text-align:center;color:#9a8060;font-size:13px;">${pesan}</div>`;
+    document.getElementById('see-more-btn').style.display = 'none';
+    return;
+  }
 
   const showList = list.slice(0, 3);
   inner.innerHTML = showList.map(a => renderAlRow(a, type)).join('');
@@ -657,16 +670,6 @@ async function submitLogin() {
   }
 
   if (!auth.ok) {
-    // fallback ke localStorage jika server tidak tersedia atau data belum sinkron
-    if (typeof validateWargaLogin === 'function') {
-      const fallback = validateWargaLogin(nkkEl.value.trim(), namaEl.value.trim());
-      if (fallback.ok) {
-        auth = fallback;
-      }
-    }
-  }
-
-  if (!auth.ok) {
     nkkEl.classList.add('error');
     namaEl.classList.add('error');
     errNama.textContent = auth.msg;
@@ -679,13 +682,13 @@ async function submitLogin() {
   }
 
   document.getElementById('qr-nama').textContent = nama;
-  document.getElementById('qr-nkk').textContent  = nkk;
+  document.getElementById('qr-nkk').textContent  = '*'.repeat(Math.max(0, nkk.length - 4)) + nkk.slice(-4);
 
   const qrEl = document.getElementById('qr-kode');
   if (qrEl && auth.penerima) {
-    // Prioritaskan qrCode dari server; fallback ke localStorage jika server tidak memberi
-    const qrPayload = auth.penerima.qrCode || ('P' + String(auth.penerima.id_penerima || '').padStart(5, '0'));
-    qrEl.textContent = qrPayload;
+    // isi QR lengkap dari server, yang ditulis di layar hanya kode depannya
+    const qrPayload = auth.penerima.qrCode || '';
+    qrEl.textContent = qrPayload.split('-')[0];
 
     // ⭐ FIX: no_antrian yang VALID hanya datang dari server (/warga/login).
     // Kalau field ini tidak ada (misal karena fallback localStorage saat
@@ -708,6 +711,7 @@ async function submitLogin() {
   }
 
   goto('pg-qr');
+  pollStatusPengambilan(); // status langsung benar, tidak menunggu 30 detik
   
   setTimeout(() => {
       showNotifModal();
@@ -896,11 +900,10 @@ function renderQrCanvas(qrPayload, idPenerima, queueNumber, jamServer) {
     new QRious({
       element: canvas,
       value: qrPayload,
-      size: 180,
-      level: 'H',
+      size: 160, // tanpa padding, QRious menaruh QR di tengah
+      level: 'Q',
       background: '#ffffff',
       foreground: '#3d2510',
-      padding: 6,
     });
   }
 
@@ -1011,7 +1014,7 @@ async function downloadMyQr() {
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = `qr-${String(currentWarga.qrCode || 'warga').replace(/[^A-Za-z0-9_-]+/g, '-')}.png`;
+    anchor.download = `qr-${String(currentWarga.qrCode || 'warga').split('-')[0].replace(/[^A-Za-z0-9_-]+/g, '-')}.png`;
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
@@ -1049,12 +1052,13 @@ async function pollStatusPengambilan() {
     const data = await res.json();
     if (!data.success) return;
 
+    const st = String(data.st_pengambilan || '').toLowerCase();
+    const sudahDiambil = ['selesai', 'sudah', 'diambil'].includes(st);
+
     // jam ikut muncul begitu panitia menekan "Siap Diambil"
     const jamEl = document.getElementById('qr-jam');
-    if (jamEl && data.perkiraan_jam) jamEl.textContent = data.perkiraan_jam;
-
-    const st = String(data.st_pengambilan || '').toLowerCase();
-    const sudahDiambil = ['selesai', 'sudah'].includes(st);
+    if (jamEl && sudahDiambil) jamEl.textContent = 'Sudah diambil';
+    else if (jamEl && data.perkiraan_jam) jamEl.textContent = data.perkiraan_jam;
 
     // Update badge kanan atas
     const badge = document.getElementById('qr-status-badge');

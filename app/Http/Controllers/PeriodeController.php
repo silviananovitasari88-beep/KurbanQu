@@ -340,8 +340,11 @@ class PeriodeController extends Controller
         }
     }
 
-    public function deleteWarga(Request $request, $noKk): JsonResponse
+    public function deleteWarga(Request $request): JsonResponse
     {
+        // No KK dikirim di isi permintaan supaya tidak tercatat di URL / log server
+        $noKk = preg_replace('/\D+/', '', (string) $request->input('no_kk', ''));
+
         $alasan = $this->alasan($request);
         if ($tolak = $this->tolakTanpaAlasan($alasan)) {
             return $tolak;
@@ -353,7 +356,7 @@ class PeriodeController extends Controller
         if (!$warga) {
             return response()->json([
                 'success' => false,
-                'message' => 'Data warga dengan No KK ' . $noKk . ' tidak ditemukan',
+                'message' => 'Data warga tidak ditemukan',
             ], 404);
         }
 

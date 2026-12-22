@@ -15,6 +15,19 @@ class WargaQrController extends Controller
     private const GAGAL_PER_IP = 40;
     private const JEDA_DETIK   = 900;
 
+    // Isi QR: kode penerima + tanda tangan rahasia. Tanpa APP_KEY server, QR tidak bisa ditiru.
+    public static function kodeQr($idPenerima, $noKk, $periodeId): string
+    {
+        $kode  = 'P' . str_pad((string) (int) $idPenerima, 5, '0', STR_PAD_LEFT);
+        $tanda = hash_hmac('sha256', $kode . '|' . $noKk . '|' . (int) $periodeId, (string) config('app.key'));
+        return $kode . '-' . strtoupper(substr($tanda, 0, 10));
+    }
+
+    private function periodeAktifId()
+    {
+        return DB::table('periode_kurban')->where('is_aktif', true)->value('id');
+    }
+
     // Nomor antrian terakhir di periode aktif saja, jadi tiap periode mulai lagi dari 1.
     // Baris periode dikunci supaya dua warga yang login bersamaan tidak dapat nomor sama.
     private function antrianTerakhir(): int
@@ -25,11 +38,6 @@ class WargaQrController extends Controller
             ->join('qr as q', 'q.id_qr', '=', 'd.QR_id_qr')
             ->where('d.periode_id', $periodeId)
             ->max('q.no_antrian');
-    }
-
-    private function periodeAktifId()
-    {
-        return DB::table('periode_kurban')->where('is_aktif', true)->value('id');
     }
 
     // Warga yang hanya ada di arsip tahun lalu tidak boleh ambil di periode ini
@@ -167,10 +175,10 @@ if ($warga) {
             ], 404);
         }
 
-        // ── 4. Tentukan payload QR — selalu pakai format P00000 ──────────────
-        //    Gunakan id_penerima dari DB (bukan QR_id_qr yang adalah FK integer)
+        // ── 4. Isi QR bertanda tangan; yang ditulis di kartu hanya P00000 ────
         $idPenerima = (int) $warga->id_penerima;
-        $qrPayload  = 'P' . str_pad((string) $idPenerima, 5, '0', STR_PAD_LEFT);
+        $qrPayload  = self::kodeQr($idPenerima, $warga->no_kk, $this->periodeAktifId());
+        $kodeTampil = strtok($qrPayload, '-');
 
         // ── 4. Ambil data QR (no antrian, sesi, lokasi, jam) ─────────────────
         $qrData = null;
@@ -284,7 +292,7 @@ if ($warga) {
                 $qrPayload, $nama, $nkk,
                 $noAntrian, $durSesi, $locPengambilan, $jamPengambilan
             );
-            $downloadName = 'qr-kurban-' . $qrPayload . '.svg';
+            $downloadName = 'qr-kurban-' . $kodeTampil . '.svg';
             return response($svg, 200, [
                 'Content-Type'        => 'image/svg+xml',
                 'Content-Disposition' => 'attachment; filename="' . $downloadName . '"',
@@ -307,7 +315,7 @@ DB::table('warga')
         'is_online' => true,
     ]);
 
-        $downloadName = 'qr-kurban-' . $qrPayload . '.png';
+        $downloadName = 'qr-kurban-' . $kodeTampil . '.png';
 
         return response($pngData, 200, [
             'Content-Type'        => 'image/png',
@@ -344,7 +352,7 @@ DB::table('warga')
         // kartu bisa tersebar, jadi No KK cukup 4 digit terakhir
         $samarNkk    = str_repeat('*', max(0, strlen($nkk) - 4)) . substr($nkk, -4);
         $safeNkk     = htmlspecialchars($samarNkk,       ENT_QUOTES, 'UTF-8');
-        $safePayload = htmlspecialchars($qrPayload,      ENT_QUOTES, 'UTF-8');
+        $safePayload = htmlspecialchars(strtok($qrPayload, '-'), ENT_QUOTES, 'UTF-8');
         $safeLoc     = htmlspecialchars($locPengambilan, ENT_QUOTES, 'UTF-8');
         $safeJam     = htmlspecialchars($jamPengambilan, ENT_QUOTES, 'UTF-8');
         $safeAntrian = htmlspecialchars((string) $noAntrian, ENT_QUOTES, 'UTF-8');
@@ -481,7 +489,7 @@ SVG;
 
     private function qrPlaceholder(string $payload, float $x, float $y, int $size): string
     {
-        $safe  = htmlspecialchars($payload, ENT_QUOTES, 'UTF-8');
+        $safe  = htmlspecialchars(strtok($payload, '-'), ENT_QUOTES, 'UTF-8');
         $textY = $y + $size / 2 + 8;
         return <<<SVG
 <rect x="{$x}" y="{$y}" width="{$size}" height="{$size}" rx="8" fill="#f0ebe2"/>
@@ -594,7 +602,7 @@ SVG;
     }
 
     $idPenerima = (int) $warga->id_penerima;
-    $qrPayload  = 'P' . str_pad((string) $idPenerima, 5, '0', STR_PAD_LEFT);
+    $qrPayload  = self::kodeQr($idPenerima, $warga->no_kk, $this->periodeAktifId());
 
     return response()->json([
         'success' => true,

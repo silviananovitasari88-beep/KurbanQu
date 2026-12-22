@@ -22,25 +22,32 @@ public function dashboard()
 // Batalkan pengambilan (set status kembali ke pending dan kembalikan stok +1)
 public function batalkanDistribusi(Request $request, $idStok)
 {
-    $row = DB::table('distribusi')->where('id_stok', $idStok)->first();
-    if ($row && in_array(strtolower($row->st_pengambilan ?? ''), ['selesai', 'diambil'])) {
-        $wargaNama = DB::table('warga')->where('no_kk', $row->warga_no_kk)->value('nama_kk') ?? $row->warga_no_kk;
-        $stokData = $this->tambahStokInternal(1, "Pembatalan distribusi #{$idStok} - {$wargaNama} (KK: {$row->warga_no_kk})", 'batal', $row->warga_no_kk);
-    } else {
-        $stokData = $this->getStokDataInternal();
-    }
+    // baris dikunci: dua admin yang membatalkan bersamaan tidak menambah stok dua kali
+    $this->initStokTables();
 
-    DB::table('distribusi')
-        ->where('id_stok', $idStok)
-        ->update([
-            'st_pengambilan'  => 'pending',
-            'mtd_pengambilan' => null,
+    return DB::transaction(function () use ($idStok) {
+        $row = DB::table('distribusi')->where('id_stok', $idStok)->lockForUpdate()->first();
+        $this->stokKunci();
+
+        if ($row && in_array(strtolower($row->st_pengambilan ?? ''), ['selesai', 'diambil'])) {
+            $wargaNama = DB::table('warga')->where('no_kk', $row->warga_no_kk)->value('nama_kk') ?? $row->warga_no_kk;
+            $stokData = $this->tambahStokInternal(1, "Pembatalan distribusi #{$idStok} - {$wargaNama} (KK: {$row->warga_no_kk})", 'batal', $row->warga_no_kk);
+        } else {
+            $stokData = $this->getStokDataInternal();
+        }
+
+        DB::table('distribusi')
+            ->where('id_stok', $idStok)
+            ->update([
+                'st_pengambilan'  => 'pending',
+                'mtd_pengambilan' => null,
+            ]);
+
+        return response()->json([
+            'success' => true,
+            'stok'    => $stokData,
         ]);
-
-    return response()->json([
-        'success' => true,
-        'stok'    => $stokData,
-    ]);
+    });
 }
 
 	public function distribusiSnapshot(): JsonResponse
@@ -102,44 +109,57 @@ public function batalkanDistribusi(Request $request, $idStok)
 
 		$now = now();
 
-		$query = DB::table('distribusi')->where('id_stok', $idStok);
-		$row = $query->first();
+		// baris dikunci: dua panitia yang menandai bersamaan hanya terhitung sekali
+		$this->initStokTables();
 
-		if (!$row) {
-			return response()->json([
-				'success' => false,
-				'message' => 'Baris distribusi tidak ditemukan.',
-			], 404);
-		}
+		return DB::transaction(function () use ($request, $data, $idStok, $now) {
+			$query = DB::table('distribusi')->where('id_stok', $idStok);
+			$row = (clone $query)->lockForUpdate()->first();
+			$this->stokKunci();
 
-		if ((string) $row->warga_no_kk !== (string) $data['warga_no_kk']) {
-			return response()->json([
-				'success' => false,
-				'message' => 'Data warga tidak cocok dengan baris distribusi.',
-			], 422);
-		}
-
-		$metode = $request->input('metode') === 'QR' ? 'QR' : 'Manual';
-
-		// ── Validasi: QR scan hanya boleh jika tahap "Siap Diambil" sudah selesai ──
-		if ($metode === 'QR') {
-			$siapDiambilStep = DB::table('tracking_steps')
-				->where('urutan', 5)
-				->where('status', 'done')
-				->exists();
-
-			if (!$siapDiambilStep) {
+			if (!$row) {
 				return response()->json([
 					'success' => false,
-					'message' => '⏳ QR belum dapat dipindai. Proses penyembelihan kurban belum mencapai tahap "Siap Diambil". Mohon tunggu konfirmasi dari panitia.',
-					'error_code' => 'QR_NOT_READY',
+					'message' => 'Baris distribusi tidak ditemukan.',
+				], 404);
+			}
+
+			if ((string) $row->warga_no_kk !== (string) $data['warga_no_kk']) {
+				return response()->json([
+					'success' => false,
+					'message' => 'Data warga tidak cocok dengan baris distribusi.',
 				], 422);
 			}
-		}
 
-		// ── Validasi & Pemotongan Stok Otomatis ──
-		$isAlreadyClaimed = in_array(strtolower($row->st_pengambilan ?? ''), ['selesai', 'diambil']);
-		if (!$isAlreadyClaimed) {
+			$metode = $request->input('metode') === 'QR' ? 'QR' : 'Manual';
+
+			// ── Validasi: QR scan hanya boleh jika tahap "Siap Diambil" sudah selesai ──
+			if ($metode === 'QR') {
+				$siapDiambilStep = DB::table('tracking_steps')
+					->where('urutan', 5)
+					->where('status', 'done')
+					->exists();
+
+				if (!$siapDiambilStep) {
+					return response()->json([
+						'success' => false,
+						'message' => '⏳ QR belum dapat dipindai. Proses penyembelihan kurban belum mencapai tahap "Siap Diambil". Mohon tunggu konfirmasi dari panitia.',
+						'error_code' => 'QR_NOT_READY',
+					], 422);
+				}
+			}
+
+			// ── Validasi & Pemotongan Stok Otomatis ──
+			$isAlreadyClaimed = in_array(strtolower($row->st_pengambilan ?? ''), ['selesai', 'diambil']);
+			if ($isAlreadyClaimed) {
+				return response()->json([
+					'success' => false,
+					'error_code' => 'SUDAH_DIAMBIL',
+					'message' => 'Jatah warga ini sudah diambil. Stok tidak dikurangi lagi.',
+					'stok' => $this->getStokDataInternal(),
+				], 409);
+			}
+
 			$stokData = $this->getStokDataInternal();
 			if ($stokData['stok_tersedia'] <= 0) {
 				return response()->json([
@@ -152,46 +172,41 @@ public function batalkanDistribusi(Request $request, $idStok)
 
 			$wargaNama = DB::table('warga')->where('no_kk', $row->warga_no_kk)->value('nama_kk') ?? $row->warga_no_kk;
 			$stokData = $this->kurangiStokInternal(1, "Pengambilan ({$metode}) - {$wargaNama} (KK: {$row->warga_no_kk})", $row->warga_no_kk);
-		} else {
-			$stokData = $this->getStokDataInternal();
-		}
 
-		$updateData = [
-    		'st_pengambilan'  => 'selesai',
-    		'mtd_pengambilan' => $metode,
-		];
+			$updateData = [
+	    		'st_pengambilan'  => 'selesai',
+	    		'mtd_pengambilan' => $metode,
+			];
 
-		if (Schema::hasColumn('distribusi', 'updated_at')) {
-			$updateData['updated_at'] = $now;
-		}
+			if (Schema::hasColumn('distribusi', 'updated_at')) {
+				$updateData['updated_at'] = $now;
+			}
 
-		$query->update($updateData);
+			$query->update($updateData);
 
-		if (Schema::hasTable('qr') && Schema::hasColumn('qr', 'jam_pengambilan')) {
-            $qrId = $data['qr_id_qr'] ?? $row->QR_id_qr ?? null;
-            if ($qrId !== null) {
-                $qrIdNorm = preg_replace('/\D/', '', (string) $qrId);
-                if ($qrIdNorm === '') {
-                    $qrIdNorm = $qrId;
-                }
-                DB::table('qr')->where('id_qr', $qrIdNorm)->update([
-                    'jam_pengambilan' => $now->toDateTimeString(),
-                ]);
-            }
-		}
+			if (Schema::hasTable('qr') && Schema::hasColumn('qr', 'jam_pengambilan')) {
+	            // selalu pakai QR milik baris ini, bukan kode yang dikirim browser
+	            $qrId = $row->QR_id_qr ?? DB::table('warga')->where('no_kk', $row->warga_no_kk)->value('QR_id_qr');
+	            if ($qrId !== null) {
+	                DB::table('qr')->where('id_qr', $qrId)->update([
+	                    'jam_pengambilan' => $now->toDateTimeString(),
+	                ]);
+	            }
+			}
 
-		return response()->json([
-		    'success' => true,
-		    'message' => 'Status distribusi diperbarui.',
-		    'stok' => $stokData,
-		    'data' => [
-		        'id_stok' => $idStok,
-		        'warga_no_kk' => $data['warga_no_kk'],
-		        'st_pengambilan' => 'selesai',
-		        'mtd_pengambilan' => $metode,
-		        'updated_at' => $now->toDateTimeString(),
-		    ],
-		]);
+			return response()->json([
+			    'success' => true,
+			    'message' => 'Status distribusi diperbarui.',
+			    'stok' => $stokData,
+			    'data' => [
+			        'id_stok' => $idStok,
+			        'warga_no_kk' => $data['warga_no_kk'],
+			        'st_pengambilan' => 'selesai',
+			        'mtd_pengambilan' => $metode,
+			        'updated_at' => $now->toDateTimeString(),
+			    ],
+			]);
+		});
 	}
 
     public function clearAllPenerima(): JsonResponse
@@ -524,45 +539,28 @@ public function batalkanDistribusi(Request $request, $idStok)
     // ════════════════════════════════════════
     public function scanByQrCode(string $qrCode): JsonResponse
     {
-        // Normalisasi: trim whitespace & uppercase
-        $qrCode = trim($qrCode);
-        $qrNorm = strtoupper($qrCode);
+        $qrCode = strtoupper(trim($qrCode));
 
-        // Strategi 1: QR code format 'PXXXXX' — cari id_penerima dari kode
-        $idPenerimaFromCode = null;
-        if (preg_match('/^P0*(\d+)$/i', $qrNorm, $matches)) {
-            $idPenerimaFromCode = (int) $matches[1];
+        // Hanya QR bertanda tangan yang diterima; kode polos seperti P00002 ditolak
+        if (!preg_match('/^P(\d+)-[0-9A-F]{10}$/', $qrCode, $m)) {
+            return response()->json([
+                'success'    => false,
+                'message'    => 'QR tidak sah atau versi lama. Minta warga login ulang untuk menampilkan QR baru.',
+                'error_code' => 'QR_TIDAK_SAH',
+            ], 422);
         }
 
-        // Strategi 2: cari berdasarkan QR_id_qr di tabel warga
-        $wargaQuery = DB::table('warga as w')
+        $periodeId = DB::table('periode_kurban')->where('is_aktif', true)->value('id');
+
+        $warga = DB::table('warga as w')
             ->leftJoin('distribusi as d', 'w.no_kk', '=', 'd.warga_no_kk')
-            ->leftJoin('qr as q', 'q.id_qr', '=', 'w.QR_id_qr');
-
-        // Cari dengan beberapa kriteria
-        $warga = null;
-
-        // Coba cocokkan dengan id_penerima dari kode P-format
-        if ($idPenerimaFromCode !== null) {
-            $warga = (clone $wargaQuery)
-                ->where('w.id_penerima', $idPenerimaFromCode)
-                ->where('d.periode_id', DB::table('periode_kurban')->where('is_aktif', true)->value('id'))
-                ->select('w.no_kk', 'w.nama_kk', 'w.alamat', 'w.no_telp', 'w.id_penerima', 'w.QR_id_qr',
-                         'd.id_stok', 'd.st_pengambilan', 'd.mtd_pengambilan', 'q.no_antrian')
-                ->first();
-        }
-
-        // Jika belum ditemukan, coba cocokkan QR_id_qr langsung (numerik)
-        if (!$warga && $idPenerimaFromCode === null) {
-            $qrNumeric = preg_replace('/\D/', '', $qrCode);
-            if ($qrNumeric !== '') {
-                $warga = (clone $wargaQuery)
-                    ->where('w.QR_id_qr', $qrNumeric)
-                    ->select('w.no_kk', 'w.nama_kk', 'w.alamat', 'w.no_telp', 'w.id_penerima', 'w.QR_id_qr',
-                             'd.id_stok', 'd.st_pengambilan', 'd.mtd_pengambilan', 'q.no_antrian')
-                    ->first();
-            }
-        }
+            ->leftJoin('qr as q', 'q.id_qr', '=', 'w.QR_id_qr')
+            ->where('w.id_penerima', (int) $m[1])
+            ->where('d.periode_id', $periodeId)
+            ->select('w.no_kk', 'w.nama_kk', 'w.alamat', 'w.no_telp', 'w.id_penerima', 'w.QR_id_qr',
+                     'd.id_stok', 'd.st_pengambilan', 'd.mtd_pengambilan', 'q.no_antrian')
+            ->get()
+            ->first(fn ($r) => hash_equals(WargaQrController::kodeQr($r->id_penerima, $r->no_kk, $periodeId), $qrCode));
 
         if (!$warga) {
             return response()->json([
@@ -574,9 +572,7 @@ public function batalkanDistribusi(Request $request, $idStok)
         }
 
         $claimed = in_array(strtolower($warga->st_pengambilan ?? ''), ['selesai', 'diambil']);
-        $qrCodeDisplay = $warga->QR_id_qr
-            ? ('P' . str_pad($warga->id_penerima, 5, '0', STR_PAD_LEFT))
-            : $qrCode;
+        $qrCodeDisplay = strtok($qrCode, '-');
 
         return response()->json([
             'success'         => true,

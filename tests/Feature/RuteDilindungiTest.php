@@ -144,15 +144,33 @@ class RuteDilindungiTest extends TestCase
 
     private function buatTabelDistribusi(): void
     {
+        // status() kini membaca tahap tracking untuk perkiraan jam
+        Schema::create('tracking_steps', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedTinyInteger('urutan');
+            $t->string('label')->nullable();
+            $t->string('status')->default('pending');
+            $t->string('time')->nullable();
+        });
+
+        // status() kini membaca periode aktif
+        Schema::create('periode_kurban', function (Blueprint $t) {
+            $t->id();
+            $t->boolean('is_aktif')->default(false);
+        });
+        DB::table('periode_kurban')->insert(['id' => 1, 'is_aktif' => true]);
+
         Schema::create('distribusi', function (Blueprint $t) {
             $t->id('id_stok');
             $t->string('warga_no_kk');
             $t->string('st_pengambilan')->nullable();
             $t->string('mtd_pengambilan')->nullable();
             $t->string('dowload_qr')->nullable();
+            $t->integer('QR_id_qr')->nullable();
+            $t->integer('periode_id')->nullable();
             $t->timestamp('updated_at')->nullable();
         });
-        DB::table('distribusi')->insert(['warga_no_kk' => '123', 'st_pengambilan' => 'sudah', 'mtd_pengambilan' => 'scan']);
+        DB::table('distribusi')->insert(['warga_no_kk' => '123', 'st_pengambilan' => 'sudah', 'mtd_pengambilan' => 'scan', 'periode_id' => 1]);
     }
 
     public function test_status_tanpa_sesi_warga_selalu_pending(): void

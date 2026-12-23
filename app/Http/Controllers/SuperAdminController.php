@@ -5,26 +5,9 @@ namespace App\Http\Controllers;
 use App\Models\User;
 use App\Services\Audit;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Support\Facades\DB;
 
 class SuperAdminController extends Controller
 {
-    public function dashboard()
-    {
-        $adminCount = User::where('role', 'admin')->where('is_active', true)->count();
-        $pendingInvites = DB::table('admin_invitations')
-            ->whereNull('used_at')
-            ->where('expires_at', '>', now())
-            ->count();
-
-        return view('super-admin.dashboard', [
-            'adminCount'     => $adminCount,
-            'maxAdmin'       => InviteController::MAX_ADMIN,
-            'pendingInvites' => $pendingInvites,
-            'user'           => auth()->user(),
-        ]);
-    }
-
     // Nonaktifkan atau aktifkan kembali. Hanya akun ber-role admin (superadmin tidak bisa disentuh).
     public function toggle(int $id): JsonResponse
     {

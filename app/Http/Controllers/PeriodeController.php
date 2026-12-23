@@ -62,6 +62,11 @@ class PeriodeController extends Controller
     // lepas trigger hapus di audit_log sebentar (mode uji), lalu pasang lagi
     private function tanpaTriggerAudit(callable $fn)
     {
+        // trigger hanya ada di MySQL/MariaDB; database lain (mis. sqlite untuk test) langsung jalan
+        if (!in_array(DB::getDriverName(), ['mysql', 'mariadb'], true)) {
+            return $fn();
+        }
+
         $defs = [];
         foreach (DB::select("SHOW TRIGGERS WHERE `Table` = 'audit_log' AND `Event` = 'DELETE'") as $trg) {
             $baris = (array) DB::select('SHOW CREATE TRIGGER `' . $trg->Trigger . '`')[0];
@@ -822,26 +827,29 @@ class PeriodeController extends Controller
         $adalahAktif = (bool) $p->is_aktif;
         $kembali = null;
 
-        $this->tanpaTriggerAudit(fn () => DB::transaction(function () use ($id, $p, $adalahAktif, &$kembali) {
-            $hewanIds = DB::table('hewan')->where('periode_id', $id)->pluck('id_hewan');
-            if ($hewanIds->isNotEmpty()) {
-                DB::table('mudhohi')->whereIn('hewan_id_hewan', $hewanIds)->delete();
-            }
-            DB::table('hewan')->where('periode_id', $id)->delete();
-            DB::table('distribusi')->where('periode_id', $id)->delete();
-            DB::table('audit_log')->where('periode_id', $id)->delete();
-            $p->delete();
-
-            $this->bersihkanYatim();
-
-            if ($adalahAktif) {
-                $prev = PeriodeKurban::orderByDesc('tahun')->first();
-                if ($prev) {
-                    $prev->update(['is_aktif' => true]);
-                    $kembali = $prev->tahun;
+        // closure biasa (bukan fn): fn menangkap $kembali per nilai, jadi pesan di bawah selalu kosong
+        $this->tanpaTriggerAudit(function () use ($id, $p, $adalahAktif, &$kembali) {
+            return DB::transaction(function () use ($id, $p, $adalahAktif, &$kembali) {
+                $hewanIds = DB::table('hewan')->where('periode_id', $id)->pluck('id_hewan');
+                if ($hewanIds->isNotEmpty()) {
+                    DB::table('mudhohi')->whereIn('hewan_id_hewan', $hewanIds)->delete();
                 }
-            }
-        }));
+                DB::table('hewan')->where('periode_id', $id)->delete();
+                DB::table('distribusi')->where('periode_id', $id)->delete();
+                DB::table('audit_log')->where('periode_id', $id)->delete();
+                $p->delete();
+
+                $this->bersihkanYatim();
+
+                if ($adalahAktif) {
+                    $prev = PeriodeKurban::orderByDesc('tahun')->first();
+                    if ($prev) {
+                        $prev->update(['is_aktif' => true]);
+                        $kembali = $prev->tahun;
+                    }
+                }
+            });
+        });
 
         $pesan = 'Periode ' . $tahun . ' dihapus.';
         if ($adalahAktif) {

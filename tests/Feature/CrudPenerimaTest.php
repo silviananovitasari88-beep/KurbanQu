@@ -122,7 +122,7 @@ class CrudPenerimaTest extends TestCase
     {
         $this->penerima('3201010101010001', 1, 'Budi', $this->pid);
 
-        $this->actingAs($this->admin())->deleteJson('/admin/api/warga/3201010101010001')->assertStatus(422);
+        $this->actingAs($this->admin())->deleteJson('/admin/api/warga', ['no_kk' => '3201010101010001'])->assertStatus(422);
 
         $this->assertSame(1, DB::table('warga')->count());
     }
@@ -130,7 +130,7 @@ class CrudPenerimaTest extends TestCase
     public function test_hapus_warga_tidak_ada_404(): void
     {
         $this->actingAs($this->admin())->withHeaders($this->alasan())
-            ->deleteJson('/admin/api/warga/000')->assertStatus(404);
+            ->deleteJson('/admin/api/warga', ['no_kk' => '000'])->assertStatus(404);
     }
 
     public function test_hapus_warga_menghapus_distribusi_dan_data_warga(): void
@@ -138,7 +138,7 @@ class CrudPenerimaTest extends TestCase
         $this->penerima('3201010101010001', 1, 'Budi', $this->pid);
 
         $this->actingAs($this->admin())->withHeaders($this->alasan('pindah rumah'))
-            ->deleteJson('/admin/api/warga/3201010101010001')
+            ->deleteJson('/admin/api/warga', ['no_kk' => '3201010101010001'])
             ->assertOk()->assertJson(['data' => ['deleted_distribusi' => 1, 'deleted_warga' => 1]]);
 
         $this->assertSame(0, DB::table('warga')->count());
@@ -152,7 +152,7 @@ class CrudPenerimaTest extends TestCase
         DB::table('distribusi')->insert(['warga_no_kk' => '3201010101010001', 'st_pengambilan' => 'selesai', 'periode_id' => $lama]);
 
         $this->actingAs($this->admin())->withHeaders($this->alasan())
-            ->deleteJson('/admin/api/warga/3201010101010001')
+            ->deleteJson('/admin/api/warga', ['no_kk' => '3201010101010001'])
             ->assertOk()->assertJson(['data' => ['deleted_distribusi' => 1, 'deleted_warga' => 0]]);
 
         $this->assertSame(1, DB::table('warga')->count());

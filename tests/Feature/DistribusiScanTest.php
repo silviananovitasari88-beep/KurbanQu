@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Http\Controllers\WargaQrController;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Tests\Concerns\BuatTabelKurban;
@@ -72,7 +73,7 @@ class DistribusiScanTest extends TestCase
         $this->assertDatabaseHas('distribusi', ['id_stok' => $id, 'st_pengambilan' => 'selesai', 'mtd_pengambilan' => 'Manual']);
     }
 
-    public function test_pengambilan_kedua_untuk_kk_yang_sama_tidak_mengurangi_stok_lagi(): void
+    public function test_pengambilan_kedua_untuk_kk_yang_sama_ditolak_dan_tidak_mengurangi_stok(): void
     {
         $id = $this->seedSatu();
         $this->stokMasuk(5);
@@ -80,7 +81,7 @@ class DistribusiScanTest extends TestCase
         $this->ambil($id)->assertOk();
         $kedua = $this->ambil($id);
 
-        $kedua->assertOk();
+        $kedua->assertStatus(409)->assertJson(['error_code' => 'SUDAH_DIAMBIL']);
         $this->assertSame(4, $kedua->json('stok.stok_tersedia'));
     }
 
@@ -129,11 +130,16 @@ class DistribusiScanTest extends TestCase
         $this->assertSame(2, $res->json('stok.stok_tersedia'));
     }
 
-    public function test_scan_kode_p_menemukan_penerima(): void
+    private function kodeSah(int $idPenerima = 1): string
+    {
+        return WargaQrController::kodeQr($idPenerima, self::KK, $this->pid);
+    }
+
+    public function test_scan_qr_bertanda_tangan_menemukan_penerima(): void
     {
         $this->seedSatu();
 
-        $res = $this->actingAs($this->admin())->getJson('/admin/api/scan/P00001');
+        $res = $this->actingAs($this->admin())->getJson('/admin/api/scan/' . $this->kodeSah());
 
         $res->assertOk()->assertJson([
             'success' => true, 'claimed' => false,
@@ -145,24 +151,29 @@ class DistribusiScanTest extends TestCase
     {
         $this->seedSatu('selesai');
 
-        $this->actingAs($this->admin())->getJson('/admin/api/scan/P00001')
+        $this->actingAs($this->admin())->getJson('/admin/api/scan/' . $this->kodeSah())
             ->assertOk()->assertJson(['claimed' => true]);
     }
 
-    public function test_scan_kode_tidak_dikenal_404(): void
+    public function test_scan_kode_polos_tanpa_tanda_tangan_ditolak(): void
     {
         $this->seedSatu();
+        $admin = $this->admin();
 
-        $this->actingAs($this->admin())->getJson('/admin/api/scan/P00099')
-            ->assertStatus(404)->assertJson(['error_code' => 'QR_NOT_FOUND']);
+        foreach (['P00001', '1', 'P00001-ZZZZZZZZZZ'] as $kode) {
+            $this->actingAs($admin)->getJson("/admin/api/scan/$kode")
+                ->assertStatus(422)->assertJson(['error_code' => 'QR_TIDAK_SAH']);
+        }
     }
 
-    public function test_scan_angka_dicocokkan_dengan_id_qr(): void
+    public function test_scan_tanda_tangan_palsu_atau_penerima_tidak_ada_404(): void
     {
         $this->seedSatu();
 
-        $this->actingAs($this->admin())->getJson('/admin/api/scan/1')
-            ->assertOk()->assertJson(['success' => true, 'data' => ['nama_kk' => 'Budi']]);
+        $this->actingAs($this->admin())->getJson('/admin/api/scan/P00001-AAAAAAAAAA')
+            ->assertStatus(404)->assertJson(['error_code' => 'QR_NOT_FOUND']);
+        $this->actingAs($this->admin())->getJson('/admin/api/scan/' . $this->kodeSah(99))
+            ->assertStatus(404)->assertJson(['error_code' => 'QR_NOT_FOUND']);
     }
 
     public function test_hapus_file_impor_sementara(): void

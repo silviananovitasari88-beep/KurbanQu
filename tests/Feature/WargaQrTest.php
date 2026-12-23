@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Http\Controllers\WargaQrController;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Tests\Concerns\BuatTabelKurban;
@@ -48,7 +50,9 @@ class WargaQrTest extends TestCase
 
         $res = $this->login(self::KK1, 'Budi Santoso');
 
-        $res->assertOk()->assertJson(['success' => true, 'data' => ['qrCode' => 'P00007', 'no_antrian' => 1, 'login' => 'sudah_login']]);
+        $res->assertOk()->assertJson(['success' => true, 'data' => ['no_antrian' => 1, 'login' => 'sudah_login']]);
+        $this->assertSame(WargaQrController::kodeQr(7, self::KK1, $this->pid), $res->json('data.qrCode'));
+        $this->assertMatchesRegularExpression('/^P00007-[0-9A-F]{10}$/', $res->json('data.qrCode'));
         $this->assertDatabaseHas('distribusi', ['warga_no_kk' => self::KK1, 'login' => 'sudah_login']);
         $this->assertNotNull(DB::table('warga')->where('no_kk', self::KK1)->value('QR_id_qr'));
     }
@@ -143,7 +147,9 @@ class WargaQrTest extends TestCase
         $this->penerima(self::KK1, 1, 'Budi', $this->pid);
         $this->penerima(self::KK2, 2, 'Siti', $this->pid);
         Storage::disk('local')->put('settings.json', json_encode(['tanggal_kurban' => '2000-01-01', 'lokasi_pengambilan' => 'Aula RW 05']));
-        DB::table('tracking_steps')->insert(['urutan' => 5, 'label' => 'Siap Diambil', 'status' => 'done', 'time' => '09:30 WIB']);
+        DB::table('tracking_steps')->insert(['urutan' => 5, 'label' => 'Siap Diambil', 'status' => 'done', 'time' => '09:00 WIB']);
+        // perkiraan = sekarang + 15 menit x (antrian di depan yang belum ambil + 1)
+        Carbon::setTestNow(Carbon::parse('2026-08-01 09:15:00', config('app.timezone')));
 
         $pertama = $this->unduh(self::KK1, 'Budi')->getContent();
         $kedua = $this->unduh(self::KK2, 'Siti')->getContent();
@@ -151,5 +157,6 @@ class WargaQrTest extends TestCase
         $this->assertStringContainsString('09:30 WIB (perkiraan)', $pertama);
         $this->assertStringContainsString('09:45 WIB (perkiraan)', $kedua);
         $this->assertStringContainsString('Aula RW 05', $pertama);
+        Carbon::setTestNow();
     }
 }

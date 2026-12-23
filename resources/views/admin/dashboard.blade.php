@@ -1220,19 +1220,21 @@ function deleteWarga(noKk, nama) {
         return;
     }
 
-    if (!confirm(`⚠️ Yakin ingin menghapus data warga?\n\nNama: ${nama || '-'}\nNo KK: ${noKk}\n\n⚠️ Data distribusi terkait juga akan dihapus!`)) {
+    if (!confirm(`⚠️ Yakin ingin menghapus data warga?\n\nNama: ${nama || '-'}\nNo KK: ${KQU.mask(noKk)}\n\n⚠️ Data distribusi terkait juga akan dihapus!`)) {
         return;
     }
 
     showToast('⏳ Menghapus data...', 'info');
 
-    fetch(`/admin/api/warga/${encodeURIComponent(noKk)}`, {
+    fetch('/admin/api/warga', {
         method: 'DELETE',
         headers: {
             'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content,
             'Accept': 'application/json',
-            'Content-Type': 'application/json'
+            'Content-Type': 'application/json',
+            'X-Alasan': encodeURIComponent(window.__alasanAudit || '')
         },
+        body: JSON.stringify({ no_kk: String(noKk) }),
         credentials: 'same-origin'
     })
     .then(response => response.json())
@@ -1309,6 +1311,13 @@ function showToast(message, type = 'info') {
     }, 3000);
 }
 
+// Tampilkan / sembunyikan No KK lengkap per baris
+function lihatKk(btn, noKk) {
+    const el = btn.previousElementSibling;
+    const samar = KQU.mask(noKk);
+    el.textContent = el.textContent === samar ? noKk : samar;
+}
+
 /**
  * Render tabel penerima dengan tombol hapus
  * Override fungsi yang ada di admin.js
@@ -1367,17 +1376,19 @@ function renderPenerimaTable() {
             html += `
                 <tr>
                     <td>${index + 1}</td>
-                    <td><strong>${item.no_kk || '-'}</strong></td>
-                    <td><strong>${item.nama_kk || '-'}</strong></td>
+                    <td><strong>${KQU.mask(item.no_kk)}</strong>
+                        <button type="button" title="Lihat / sembunyikan No KK" onclick="lihatKk(this, ${KQU.js(item.no_kk)})"
+                                style="background:none;border:none;cursor:pointer;font-size:13px;opacity:.7;">👁</button></td>
+                    <td><strong>${KQU.esc(item.nama_kk || '-')}</strong></td>
                     <td>
-                        <span class="qr-badge">${item.qr_code || 'P' + String(item.id_penerima || '').padStart(5, '0')}</span>
+                        <span class="qr-badge">${KQU.esc(item.qr_code || 'P' + String(item.id_penerima || '').padStart(5, '0'))}</span>
                     </td>
-                    <td>${item.alamat || '-'}</td>
-                    <td>${item.no_telp || '-'}</td>
+                    <td>${KQU.esc(item.alamat || '-')}</td>
+                    <td>${KQU.esc(item.no_telp || '-')}</td>
                     <td><span class="status-badge ${statusClass}">${status}</span></td>
                     <td>
                         <button class="btn btn-danger btn-sm" 
-                                onclick="deleteWarga('${item.no_kk}', '${item.nama_kk}')"
+                                onclick="deleteWarga(${KQU.js(item.no_kk)}, ${KQU.js(item.nama_kk)})"
                                 title="Hapus data warga dan distribusi terkait">
                             🗑️ Hapus
                         </button>

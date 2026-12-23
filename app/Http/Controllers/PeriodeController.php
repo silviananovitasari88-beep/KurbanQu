@@ -633,6 +633,7 @@ class PeriodeController extends Controller
                         DB::table('stok_log')->insert([
                             'tipe'         => 'penyesuaian',
                             'jumlah'       => (int) $stokLama->stok_tersedia,
+                            'delta'        => -(int) $stokLama->stok_tersedia, // sisa dihitung dari delta riwayat
                             'stok_sebelum' => (int) $stokLama->stok_tersedia,
                             'stok_sesudah' => 0,
                             'keterangan'   => 'Reset stok untuk periode ' . $data['tahun'],
